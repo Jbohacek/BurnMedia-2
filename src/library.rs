@@ -30,6 +30,9 @@ pub struct Settings {
     pub last_category: u32,
     /// Verze aplikace při posledním spuštění (pro záznam o aktualizaci).
     pub last_version: String,
+    /// ID titulů z RSS kanálu, které už uživatel viděl. `None` = kanál se ještě nikdy nenačetl
+    /// (první načtení je jen základ, aby aplikace neohlásila „96 nových“).
+    pub seen_news: Option<Vec<u32>>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -62,6 +65,7 @@ impl Default for Settings {
             ui_scale: 1.0,
             last_category: 259,
             last_version: String::new(),
+            seen_news: None,
         }
     }
 }

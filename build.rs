@@ -1,10 +1,18 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
-/// Datum a čas sestavení (UTC) bez externích knihoven.
+/// Datum a čas sestavení v místním čase počítače (stejný čas jako v protokolu aplikace).
+#[cfg(windows)]
 fn build_stamp() -> String {
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    let t = unsafe { GetLocalTime() };
+    format!("{}. {}. {} {:02}:{:02}", t.wDay, t.wMonth, t.wYear, t.wHour, t.wMinute)
+}
+
+/// Záloha pro ostatní systémy: UTC bez externích knihoven.
+#[cfg(not(windows))]
+fn build_stamp() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // Převod dnů od 1970-01-01 na kalendářní datum (algoritmus H. Hinnanta).
+    // Převod dnů od 1970-01-01 na datum (algoritmus H. Hinnanta).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;

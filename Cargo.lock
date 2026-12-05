@@ -521,13 +521,14 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "burnmedia"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "eframe",
  "egui",
  "raw-window-handle",
  "reqwest",
  "rfd",
+ "roxmltree",
  "scraper",
  "serde",
  "serde_json",

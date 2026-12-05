@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 
 pub const BASE: &str = "https://biblio.oui.technology";
 
+/// RSS kanál „Nové tituly“ (veřejný, nevyžaduje přihlášení).
+pub const FEED_URL: &str = "https://biblio.oui.technology/biblio/catalog-feed/recent-items.cs.rss";
+
 /// Kategorie (stejné jako v původní aplikaci + „Vše“).
 pub const CATEGORIES: &[(&str, u32)] = &[
     ("Všechny knihy", 259),
@@ -173,6 +176,12 @@ impl Biblio {
         Ok(parse_search(&html))
     }
 
+    /// Nové tituly z RSS kanálu (jen audioknihy MP3, od nejnovější).
+    pub fn feed(&self) -> Result<Vec<BookRow>, String> {
+        let xml = self.get_text(FEED_URL)?;
+        parse_feed(&xml)
+    }
+
     pub fn detail(&self, id: u32) -> Result<BookDetail, String> {
         let html = self.get_text(&format!("{BASE}/biblio/catalog/{id}"))?;
         if self.is_logged_in() && html.contains("Uživatel nepřihlášen") {
@@ -285,6 +294,111 @@ pub fn parse_search(html: &str) -> SearchPage {
         rows.push(BookRow { id, title, author: authors_of(row), since: first_text(row, ".field.id-since") });
     }
     SearchPage { total, rows }
+}
+
+/// Převede RSS kanál „Nové tituly“ na seznam knih.
+///
+/// Kanál má jednu položku na každý formát knihy (MP3, Braille, digitalizovaný text…),
+/// takže se ponechají jen MP3 a duplicitní ID se vyřadí. Pořadí (nejnovější první) zůstává.
+pub fn parse_feed(xml: &str) -> Result<Vec<BookRow>, String> {
+    let doc = roxmltree::Document::parse(xml).map_err(|e| format!("RSS kanál nelze přečíst: {e}"))?;
+    let text_of_child = |item: roxmltree::Node, tag: &str| -> String {
+        item.children()
+            .find(|n| n.has_tag_name(tag))
+            .and_then(|n| n.text())
+            .map(|t| t.trim().to_string())
+            .unwrap_or_default()
+    };
+    let mut rows: Vec<BookRow> = Vec::new();
+    for item in doc.descendants().filter(|n| n.has_tag_name("item")) {
+        let raw_title = text_of_child(item, "title");
+        let Some((title_part, format)) = split_format_suffix(&raw_title) else { continue };
+        if !format.eq_ignore_ascii_case("MP3") {
+            continue;
+        }
+        let link = text_of_child(item, "link");
+        let guid = text_of_child(item, "guid");
+        let Some(id) = book_id_from_href(&link).or_else(|| book_id_from_href(&guid)) else { continue };
+        if rows.iter().any(|r| r.id == id) {
+            continue;
+        }
+        let (author, title) = split_author_title(title_part);
+        rows.push(BookRow { id, title, author, since: rfc2822_to_cz(&text_of_child(item, "pubDate")) });
+    }
+    Ok(rows)
+}
+
+/// „… název (MP9668: MP3)“ → („… název“, „MP3“).
+fn split_format_suffix(title: &str) -> Option<(&str, &str)> {
+    let t = title.trim_end();
+    let open = t.rfind('(')?;
+    let inner = t[open + 1..].strip_suffix(')')?;
+    let (_code, format) = inner.split_once(": ")?;
+    Some((t[..open].trim_end(), format.trim()))
+}
+
+/// „ČEŠKA, Stanislav: Případ : Podtitul“ → („Češka Stanislav“, „Případ : Podtitul“).
+/// Oddělovač autora je první „: “, před kterým není mezera (podtituly mají „ : “).
+fn split_author_title(s: &str) -> (String, String) {
+    let bytes = s.as_bytes();
+    let mut from = 0;
+    while let Some(pos) = s[from..].find(": ") {
+        let at = from + pos;
+        let before_is_space = at > 0 && bytes[at - 1] == b' ';
+        let candidate = &s[..at];
+        // Autor má čárku („PŘÍJMENÍ, Jméno“) nebo je celý velkými písmeny; jinak je „: “ součást názvu.
+        let looks_like_author = candidate.contains(',') || !candidate.chars().any(char::is_lowercase);
+        if !before_is_space && looks_like_author && !candidate.trim().is_empty() {
+            return (normalize_authors(candidate), s[at + 2..].trim().to_string());
+        }
+        from = at + 2;
+    }
+    (String::new(), s.trim().to_string())
+}
+
+/// „HONZÁK, Radkin - MANDAUSOVÁ, Klára“ → „Honzák Radkin, Mandausová Klára“ (stejný tvar jako v katalogu).
+fn normalize_authors(raw: &str) -> String {
+    raw.split(" - ")
+        .map(|person| {
+            let person = person.trim();
+            match person.split_once(',') {
+                Some((surname, first)) => format!("{} {}", title_case(surname.trim()), first.trim()).trim().to_string(),
+                None => title_case(person),
+            }
+        })
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// „KELEOVÁ-VASILKOVÁ“ → „Keleová-Vasilková“ (jen když je text celý velkými písmeny).
+fn title_case(s: &str) -> String {
+    if s.chars().any(char::is_lowercase) {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut start = true;
+    for c in s.chars() {
+        if start {
+            out.extend(c.to_uppercase());
+        } else {
+            out.extend(c.to_lowercase());
+        }
+        start = matches!(c, ' ' | '-' | '\'');
+    }
+    out
+}
+
+/// „Thu, 03 Dec 2026 09:57:01 GMT“ → „03. 12. 2026“ (stejně jako sloupec „V katalogu od“).
+fn rfc2822_to_cz(s: &str) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    // [„Thu,“, „03“, „Dec“, „2026“, „09:57:01“, „GMT“]
+    let (Some(day), Some(mon), Some(year)) = (parts.get(1), parts.get(2), parts.get(3)) else { return String::new() };
+    match MONTHS.iter().position(|m| m.eq_ignore_ascii_case(mon)) {
+        Some(i) => format!("{:0>2}. {}. {}", day, i + 1, year),
+        None => String::new(),
+    }
 }
 
 /// ID knihy z odkazu typu /biblio/catalog/34113 nebo /biblio/catalog/category/1/34113.
@@ -467,6 +581,71 @@ mod tests {
         assert_eq!(p.rows[0].since, "03. 12. 2026");
         assert_eq!(p.rows[1].id, 34113);
         assert_eq!(p.rows[1].author, "Kepler Lars, Druhý Autor");
+    }
+
+    const FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Biblio - Nové tituly</title><link>https://biblio.oui.technology</link>
+<item><title>ČEŠKA, Stanislav: Případ forchheimského rádce : Zločiny na Velké Moravě (MP9668: MP3)</title>
+<guid>https://biblio.oui.technology/biblio/catalog/34170</guid><link>https://biblio.oui.technology/biblio/catalog/34170</link>
+<description>Anotace.</description><pubDate>Thu, 03 Dec 2026 09:57:01 GMT</pubDate></item>
+<item><title>STRNAD, Tereza: Cesta do Lumpárie (P3103: Braille)</title>
+<guid>https://biblio.oui.technology/biblio/catalog/34174</guid><link>https://biblio.oui.technology/biblio/catalog/34174</link>
+<pubDate>Thu, 03 Dec 2026 09:57:01 GMT</pubDate></item>
+<item><title>STRNAD, Tereza: Cesta do Lumpárie (MP10001: MP3)</title>
+<guid>https://biblio.oui.technology/biblio/catalog/34174</guid><link>https://biblio.oui.technology/biblio/catalog/34174</link>
+<pubDate>Thu, 03 Dec 2026 09:57:01 GMT</pubDate></item>
+<item><title>STRNAD, Tereza: Cesta do Lumpárie (D1318: Digitalizovaný text)</title>
+<guid>https://biblio.oui.technology/biblio/catalog/34174</guid><link>https://biblio.oui.technology/biblio/catalog/34174</link>
+<pubDate>Thu, 03 Dec 2026 09:57:01 GMT</pubDate></item>
+<item><title>HONZÁK, Radkin - MANDAUSOVÁ, Klára: Princezna &amp; psychopat : Jak poznat tyrana (MP9619: MP3)</title>
+<guid>https://biblio.oui.technology/biblio/catalog/33900</guid><link>https://biblio.oui.technology/biblio/catalog/33900</link>
+<pubDate>Mon, 9 Nov 2026 08:00:00 GMT</pubDate></item>
+<item><title>KELEOVÁ-VASILKOVÁ,Táňa: Zkoušky (MP10132: MP3)</title>
+<guid>https://biblio.oui.technology/biblio/catalog/33800</guid><link>https://biblio.oui.technology/biblio/catalog/33800</link>
+<pubDate>Sun, 01 Nov 2026 08:00:00 GMT</pubDate></item>
+<item><title>Země skrytých úsměvů (MP10123: MP3)</title>
+<guid>https://biblio.oui.technology/biblio/catalog/33700</guid><link>https://biblio.oui.technology/biblio/catalog/33700</link>
+<pubDate>Sat, 31 Oct 2026 08:00:00 GMT</pubDate></item>
+<item><title>Bez frází 2 : Životní příběhy sportovců (MP9875: MP3)</title>
+<guid>https://biblio.oui.technology/biblio/catalog/33600</guid><link>https://biblio.oui.technology/biblio/catalog/33600</link>
+<pubDate>Fri, 30 Oct 2026 08:00:00 GMT</pubDate></item>
+<item><title>Rozbitá položka bez odkazu (MP1: MP3)</title><pubDate>Fri, 30 Oct 2026 08:00:00 GMT</pubDate></item>
+</channel></rss>"#;
+
+    /// RSS kanál „Nové tituly“: jen MP3, bez duplicit, jména ve tvaru jako v katalogu.
+    #[test]
+    fn feed_parsing() {
+        let rows = parse_feed(FEED).unwrap();
+        let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
+        // Braille a digitalizovaný text se vynechají, ID 34174 je jen jednou, položka bez odkazu padne.
+        assert_eq!(ids, vec![34170, 34174, 33900, 33800, 33700, 33600]);
+
+        assert_eq!(rows[0].title, "Případ forchheimského rádce : Zločiny na Velké Moravě");
+        assert_eq!(rows[0].author, "Češka Stanislav");
+        assert_eq!(rows[0].since, "03. 12. 2026");
+
+        // Dva autoři, „&amp;“ se dekóduje, podtitul „ : “ zůstává v názvu.
+        assert_eq!(rows[2].author, "Honzák Radkin, Mandausová Klára");
+        assert_eq!(rows[2].title, "Princezna & psychopat : Jak poznat tyrana");
+        assert_eq!(rows[2].since, "09. 11. 2026");
+
+        // Dvojité příjmení a chybějící mezera za čárkou.
+        assert_eq!(rows[3].author, "Keleová-Vasilková Táňa");
+        assert_eq!(rows[3].title, "Zkoušky");
+
+        // Bez autora a se „ : “ v názvu – nic se nesmí uříznout.
+        assert_eq!(rows[4].author, "");
+        assert_eq!(rows[4].title, "Země skrytých úsměvů");
+        assert_eq!(rows[5].author, "");
+        assert_eq!(rows[5].title, "Bez frází 2 : Životní příběhy sportovců");
+    }
+
+    #[test]
+    fn feed_garbage_is_error() {
+        assert!(parse_feed("<html><body>Nejde to").is_err());
+        assert!(parse_feed("").is_err());
+        // Platné XML bez položek není chyba, jen prázdný seznam.
+        assert!(parse_feed("<rss><channel></channel></rss>").unwrap().is_empty());
     }
 
     #[test]

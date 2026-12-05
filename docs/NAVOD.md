@@ -29,6 +29,18 @@ Heslo se uloží zašifrované a přečíst ho jde jen pod vaším účtem ve Wi
 
 *Náhodná kniha* vybere z výsledků knihu, kterou ještě nemáte a web ji neoznačuje jako přečtenou.
 
+### Novinky
+
+Nad hledáním jsou dvě záložky: **Katalog** a **Novinky**. Novinky ukazují nové audioknihy z RSS kanálu Biblio
+(stejné, které web nabízí jako „Odebírat přes RSS“). Kanál nevyžaduje přihlášení.
+
+- Tituly, které jste ještě neviděli, mají štítek **NOVÉ**. Jejich počet je vidět v menu vlevo i na záložce.
+- Novinky se načtou při spuštění a pak se samy obnovují každou hodinu. Tlačítko *Obnovit* je načte hned.
+- Pole nahoře filtruje novinky podle názvu nebo autora. Knihu stahujete stejně jako z katalogu.
+- Kanál obsahuje zhruba posledních dva měsíce. Starší knihy najdete v katalogu.
+- Jen audioknihy MP3. Braille, digitalizovaný text a Audio CD se zobrazují na webu, ale tady ne.
+- První spuštění novinky jen zaznamená. Jako nové se ukazují až ty, které přibydou potom.
+
 ## Moje knihy (F2)
 
 Stažené knihy jsou rozdělené na **K vypálení** a **Vypálené**. U každé knihy je vidět
@@ -73,7 +85,7 @@ Spouští se v PowerShellu ve složce s programem:
 |---|---|
 | `.\burnmedia.exe --version` | Verze a datum sestavení |
 | `.\burnmedia.exe --diag` | Vypíše mechaniky, podporované disky a stav vloženého disku |
-| `.\burnmedia.exe --test-web` | Ověří hledání, detail knihy, přihlášení a stažení na webu Biblio |
+| `.\burnmedia.exe --test-web` | Ověří hledání, RSS novinky, detail knihy, přihlášení a stažení na webu Biblio |
 | `.\burnmedia.exe --import "SLOŽKA"` | Přidá do knihovny už staženou knihu |
 | `.\burnmedia.exe --make-iso test.iso "SLOŽKA"` | Vytvoří ISO obraz (test bez vypalovačky) |
 | `.\burnmedia.exe --burn E: "SLOŽKA"` | Vypálí složku na disk v mechanice E: |

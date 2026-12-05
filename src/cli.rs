@@ -248,6 +248,18 @@ fn test_web() -> i32 {
         Ok(p) => check("Hledání „kepler“", !p.rows.is_empty(), format!("celkem {:?}, nalezeno {}", p.total, p.rows.len())),
         Err(e) => check("Hledání „kepler“", false, e),
     }
+    match b.feed() {
+        Ok(rows) => check(
+            "RSS Nové tituly",
+            !rows.is_empty() && rows.iter().all(|r| !r.title.is_empty()),
+            format!(
+                "{} audioknih MP3, nejnovější: {}",
+                rows.len(),
+                rows.first().map(|r| format!("{} – {} ({})", r.title, r.author, r.since)).unwrap_or("-".into())
+            ),
+        ),
+        Err(e) => check("RSS Nové tituly", false, e),
+    }
     let Some(first) = cat.ok().and_then(|p| p.rows.first().cloned()) else {
         println!("
 Bez výsledků hledání nelze pokračovat.");

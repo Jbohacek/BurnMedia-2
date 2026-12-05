@@ -3,6 +3,14 @@
 Číslování: **HLAVNÍ.VEDLEJŠÍ.OPRAVA**. Nová funkce zvedá prostřední číslo,
 oprava chyby poslední. Každá verze má v aplikaci i datum sestavení (Nastavení → O aplikaci).
 
+## 2.3.0 – 6. 12. 2026
+- Nová záložka **Novinky** na obrazovce Hledat a stáhnout: nové audioknihy z RSS kanálu Biblio.
+- Aplikace si pamatuje, které novinky už jste viděli. Nové tituly mají štítek NOVÉ a jejich počet je vidět v menu.
+- Kanál se načte při startu a pak každou hodinu; při novinkách se ukáže upozornění.
+- Z kanálu se berou jen audioknihy MP3 (Braille, digitalizovaný text a Audio CD se vynechají).
+- Novinky lze filtrovat podle názvu nebo autora a stahovat stejně jako knihy z katalogu.
+- `--test-web` ověřuje i RSS kanál.
+
 ## 2.2.0 – 5. 12. 2026
 - Úprava na nový web Biblio: výpis a hledání knih čtou novou podobu stránek (bloky místo tabulky, ID knihy z odkazu).
 - Odkazy ke stažení (ZIP) se hledají kdekoli v sekci MP3.

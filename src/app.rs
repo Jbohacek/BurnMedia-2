@@ -1,6 +1,6 @@
 //! Uživatelské rozhraní: 1) Hledat a stáhnout, 2) Moje knihy, 3) Vypalování.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::Arc;
@@ -30,6 +30,12 @@ enum Screen {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchMode {
+    Catalog,
+    News,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum LibFilter {
     ToBurn,
     Burned,
@@ -42,6 +48,7 @@ enum Bg {
     Search { seq: u64, append: bool, result: Result<biblio::SearchPage, String> },
     Detail { id: u32, result: Result<BookDetail, String> },
     Random(Result<BookDetail, String>),
+    Feed(Result<Vec<BookRow>, String>),
     Login(Result<(), String>),
     Info(String, bool),
 }
@@ -166,6 +173,16 @@ pub struct BurnApp {
     detail_busy: Option<u32>,
     detail_error: Option<String>,
     random_busy: bool,
+    search_mode: SearchMode,
+    feed_rows: Vec<BookRow>,
+    feed_busy: bool,
+    feed_error: Option<String>,
+    feed_updated: Option<Instant>,
+    feed_filter: String,
+    /// Nové tituly, které uživatel ještě neviděl (počet se ukazuje v menu).
+    new_ids: Vec<u32>,
+    /// Tituly označené „NOVÉ“ v seznamu (do konce spuštění aplikace).
+    highlight: HashSet<u32>,
     downloads: HashMap<u32, DlProgress>,
     dl_failed: Vec<(u32, String, String)>,
 
@@ -235,6 +252,14 @@ impl BurnApp {
             detail_busy: None,
             detail_error: None,
             random_busy: false,
+            search_mode: SearchMode::Catalog,
+            feed_rows: Vec::new(),
+            feed_busy: false,
+            feed_error: None,
+            feed_updated: None,
+            feed_filter: String::new(),
+            new_ids: Vec::new(),
+            highlight: HashSet::new(),
             downloads: HashMap::new(),
             dl_failed: Vec::new(),
             lib_filter: LibFilter::ToBurn,
@@ -278,6 +303,7 @@ impl BurnApp {
         }
         app.refresh_devices(&cc.egui_ctx);
         app.search(&cc.egui_ctx, false);
+        app.start_feed_watcher(&cc.egui_ctx);
         app
     }
 
@@ -317,6 +343,93 @@ impl BurnApp {
         // Text hledáme v celém katalogu, pokud je vybráno „Všechny knihy“.
         let cat = if q.trim().is_empty() || self.category != 259 { Some(self.category) } else { None };
         self.spawn_bg(ctx, move || Bg::Search { seq, append, result: b.search(&q, cat, offset, PAGE) });
+    }
+
+    /// Načte RSS kanál hned po startu a pak každou hodinu (kanál má `ttl` 60 minut).
+    fn start_feed_watcher(&mut self, ctx: &egui::Context) {
+        self.feed_busy = true;
+        let (b, tx, ctx) = (self.biblio.clone(), self.bg_tx.clone(), ctx.clone());
+        let _ = std::thread::Builder::new().name("feed-watcher".into()).spawn(move || {
+            loop {
+                let res = b.feed();
+                if let Err(e) = &res {
+                    log::write(&format!("RSS kanál: {e}"));
+                }
+                if tx.send(Bg::Feed(res)).is_err() {
+                    return; // aplikace skončila
+                }
+                ctx.request_repaint();
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        });
+    }
+
+    fn refresh_feed(&mut self, ctx: &egui::Context) {
+        if self.feed_busy {
+            return;
+        }
+        self.feed_busy = true;
+        let b = self.biblio.clone();
+        self.spawn_bg(ctx, move || Bg::Feed(b.feed()));
+    }
+
+    /// Zpracuje nově načtený RSS kanál a zjistí, které tituly jsou nové.
+    fn on_feed(&mut self, rows: Vec<BookRow>) {
+        self.feed_busy = false;
+        self.feed_error = None;
+        self.feed_updated = Some(Instant::now());
+        let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
+        match self.settings.seen_news.clone() {
+            // První načtení = základ. Všechno, co v kanálu je, se bere jako známé.
+            None => {
+                log::write(&format!("RSS kanál: první načtení, {} titulů MP3 (základ)", ids.len()));
+                self.settings.seen_news = Some(ids);
+                self.settings.save();
+            }
+            Some(seen) => {
+                let owned: HashSet<u32> = self.library.books.iter().map(|b| b.id).collect();
+                let mut added = 0;
+                for id in &ids {
+                    if !seen.contains(id) && !owned.contains(id) && !self.new_ids.contains(id) && !self.highlight.contains(id) {
+                        self.new_ids.push(*id);
+                        added += 1;
+                    }
+                }
+                // Seznam viděných se čistí od titulů, které z kanálu už vypadly.
+                let pruned: Vec<u32> = seen.iter().copied().filter(|i| ids.contains(i)).collect();
+                if pruned.len() != seen.len() {
+                    self.settings.seen_news = Some(pruned);
+                    self.settings.save();
+                }
+                if added > 0 {
+                    log::write(&format!("RSS kanál: {added} nových titulů MP3"));
+                    let viewing = self.screen == Screen::Search && self.search_mode == SearchMode::News;
+                    if !viewing {
+                        self.show_toast(format!("Nové audioknihy v Biblio: {added}. Najdete je v Hledat a stáhnout → Novinky."), false);
+                    }
+                }
+            }
+        }
+        self.feed_rows = rows;
+    }
+
+    /// Při zobrazení Novinek se nové tituly označí jako viděné (a v seznamu zůstanou označené „NOVÉ“).
+    fn acknowledge_news(&mut self) {
+        if self.feed_rows.is_empty() {
+            return;
+        }
+        self.highlight.extend(self.new_ids.drain(..));
+        let ids: Vec<u32> = self.feed_rows.iter().map(|r| r.id).collect();
+        let up_to_date = self.settings.seen_news.as_ref().is_some_and(|s| ids.iter().all(|i| s.contains(i)));
+        if !up_to_date && self.settings.seen_news.is_some() {
+            self.settings.seen_news = Some(ids);
+            self.settings.save();
+        }
+    }
+
+    /// Kolik nových titulů čeká (bez těch, které už v knihovně jsou).
+    fn new_count(&self) -> usize {
+        self.new_ids.iter().filter(|id| self.library.get(**id).is_none()).count()
     }
 
     fn load_detail(&mut self, ctx: &egui::Context, id: u32) {
@@ -575,6 +688,13 @@ impl BurnApp {
                         Err(e) => self.show_toast(e, true),
                     }
                 }
+                Bg::Feed(res) => match res {
+                    Ok(rows) => self.on_feed(rows),
+                    Err(e) => {
+                        self.feed_busy = false;
+                        self.feed_error = Some(e);
+                    }
+                },
                 Bg::Login(res) => {
                     self.login_busy = false;
                     self.login_state = Some(res.is_ok());
@@ -831,7 +951,13 @@ impl BurnApp {
         let to_burn = self.library.books.iter().filter(|b| !b.fully_burned()).count();
         let dl = self.downloads.len();
         let items = [
-            (Screen::Search, "🔍", "Hledat a stáhnout", if dl > 0 { format!("Stahuji {dl}…") } else { "Katalog Biblio".into() }),
+            (Screen::Search, "🔍", "Hledat a stáhnout", if dl > 0 {
+                    format!("Stahuji {dl}…")
+                } else if self.new_count() > 0 {
+                    format!("★ {}", czech_new_titles(self.new_count()))
+                } else {
+                    "Katalog Biblio".into()
+                }),
             (
                 Screen::Library,
                 "📚",
@@ -879,6 +1005,34 @@ Kliknutím zobrazíte historii změn", crate::util::BUILD_DATE));
         let pal = self.pal;
         let ctx = ui.ctx().clone();
 
+        if self.search_mode == SearchMode::News {
+            self.acknowledge_news();
+            ctx.request_repaint_after(Duration::from_secs(30));
+        }
+        ui.horizontal(|ui| {
+            if theme::tab(ui, pal, self.search_mode == SearchMode::Catalog, "📚  Katalog").clicked() && self.search_mode != SearchMode::Catalog {
+                self.search_mode = SearchMode::Catalog;
+                self.selected_row = None;
+            }
+            let n = self.new_count();
+            let label = if n > 0 { format!("★  Novinky ({n})") } else { "★  Novinky".to_string() };
+            if theme::tab(ui, pal, self.search_mode == SearchMode::News, &label)
+                .on_hover_text("Nové audioknihy z RSS kanálu Biblio")
+                .clicked()
+                && self.search_mode != SearchMode::News
+            {
+                self.search_mode = SearchMode::News;
+                self.selected_row = None;
+                if self.feed_rows.is_empty() || self.feed_updated.is_none_or(|t| t.elapsed() > Duration::from_secs(900)) {
+                    self.refresh_feed(&ctx);
+                }
+            }
+        });
+        ui.add_space(8.0);
+
+        if self.search_mode == SearchMode::News {
+            self.news_controls(ui);
+        } else {
         theme::card(ui, pal, |ui| {
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 500.0).max(200.0);
@@ -925,6 +1079,7 @@ Kliknutím zobrazíte historii změn", crate::util::BUILD_DATE));
                 });
             });
         });
+        }
         ui.add_space(10.0);
 
         if !self.downloads.is_empty() || !self.dl_failed.is_empty() {
@@ -942,20 +1097,80 @@ Kliknutím zobrazíte historii změn", crate::util::BUILD_DATE));
         egui::CentralPanel::no_frame().show(ui, |ui| self.results_list(ui));
     }
 
+    /// Ovládání karty „Novinky“: filtr titulů, obnovení a stav kanálu.
+    fn news_controls(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let ctx = ui.ctx().clone();
+        theme::card(ui, pal, |ui| {
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 190.0).max(200.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.feed_filter)
+                        .hint_text("Filtrovat novinky podle názvu nebo autora…")
+                        .desired_width(w)
+                        .font(FontId::proportional(17.0))
+                        .margin(Margin::symmetric(10, 8)),
+                );
+                if !self.feed_filter.is_empty() && ui.add(theme::icon_button("✕", "Zrušit filtr")).clicked() {
+                    self.feed_filter.clear();
+                }
+                let rl = if self.feed_busy { "Načítám…" } else { "⟳  Obnovit" };
+                if ui
+                    .add_enabled(!self.feed_busy, theme::secondary_button_big(rl).min_size(Vec2::new(130.0, 38.0)))
+                    .on_hover_text("Znovu načíst RSS kanál Biblio (jinak se obnovuje sám každou hodinu)")
+                    .clicked()
+                {
+                    self.refresh_feed(&ctx);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.hide_owned, "Skrýt knihy, které už mám");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if self.feed_busy {
+                        ui.spinner();
+                    } else if let (Some(_), Some(t)) = (&self.feed_error, self.feed_updated) {
+                        let min = t.elapsed().as_secs() / 60;
+                        ui.label(RichText::new(format!("⚠  Obnovení selhalo – zobrazeny novinky načtené před {min} min")).color(pal.warn))
+                            .on_hover_text(self.feed_error.clone().unwrap_or_default());
+                    } else if let Some(t) = self.feed_updated {
+                        let min = t.elapsed().as_secs() / 60;
+                        let ago = if min == 0 { "právě teď".to_string() } else { format!("před {min} min") };
+                        ui.label(RichText::new(format!("{} audioknih z RSS · aktualizováno {ago}", self.feed_rows.len())).color(pal.muted));
+                    }
+                });
+            });
+        });
+    }
+
     fn results_list(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
         let ctx = ui.ctx().clone();
-        if let Some(e) = self.search_error.clone() {
+        let news = self.search_mode == SearchMode::News;
+        // Neúspěšné obnovení RSS nesmí schovat už načtený seznam – chyba se pak ukáže jen ve stavovém řádku.
+        let error = if news { self.feed_error.clone().filter(|_| self.feed_rows.is_empty()) } else { self.search_error.clone() };
+        if let Some(e) = error {
             theme::card(ui, pal, |ui| {
                 ui.label(RichText::new(format!("⚠  {e}")).color(pal.error));
                 if ui.button("Zkusit znovu").clicked() {
-                    self.search(&ctx, false);
+                    if news {
+                        self.refresh_feed(&ctx);
+                    } else {
+                        self.search(&ctx, false);
+                    }
                 }
             });
             return;
         }
         let owned: HashMap<u32, bool> = self.library.books.iter().map(|b| (b.id, b.fully_burned())).collect();
-        let rows: Vec<BookRow> = self.results.iter().filter(|r| !self.hide_owned || !owned.contains_key(&r.id)).cloned().collect();
+        let source: &[BookRow] = if news { &self.feed_rows } else { &self.results };
+        let filter = self.feed_filter.trim().to_lowercase();
+        let rows: Vec<BookRow> = source
+            .iter()
+            .filter(|r| !self.hide_owned || !owned.contains_key(&r.id))
+            .filter(|r| !news || filter.is_empty() || r.title.to_lowercase().contains(&filter) || r.author.to_lowercase().contains(&filter))
+            .cloned()
+            .collect();
+        let busy = if news { self.feed_busy } else { self.search_busy };
         let scroll_to = self.scroll_to.take();
         let mut clicked = None;
         let mut load_more = false;
@@ -963,13 +1178,19 @@ Kliknutím zobrazíte historii změn", crate::util::BUILD_DATE));
             ui.set_min_size(ui.available_size());
             if rows.is_empty() {
                 ui.centered_and_justified(|ui| {
-                    let t = if self.search_busy { "Načítám…" } else { "Nic nenalezeno. Zkuste jiný název nebo kategorii." };
+                    let t = if busy {
+                        "Načítám…"
+                    } else if news {
+                        "V novinkách nic takového není. Zkuste zrušit filtr."
+                    } else {
+                        "Nic nenalezeno. Zkuste jiný název nebo kategorii."
+                    };
                     ui.label(RichText::new(t).size(16.0).color(pal.muted));
                 });
                 return;
             }
             let row_h = 54.0;
-            let more = self.results_total.is_some_and(|t| (self.results.len() as u32) < t);
+            let more = !news && self.results_total.is_some_and(|t| (self.results.len() as u32) < t);
             let n = rows.len() + usize::from(more);
             let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]);
             if let Some(pos) = scroll_to.and_then(|id| rows.iter().position(|r| r.id == id)) {
@@ -980,7 +1201,7 @@ Kliknutím zobrazíte historii změn", crate::util::BUILD_DATE));
                     if i >= rows.len() {
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(8.0)).layout(Layout::left_to_right(Align::Center)));
-                        if self.search_busy {
+                        if busy {
                             child.spinner();
                         } else if child.add(theme::secondary_button("Načíst další knihy…")).clicked() {
                             load_more = true;
@@ -1009,6 +1230,9 @@ Kliknutím zobrazíte historii změn", crate::util::BUILD_DATE));
                     }
                     if self.details.get(&r.id).is_some_and(|d| d.marked_read) {
                         badges.push(("Přečteno", pal.warn));
+                    }
+                    if self.highlight.contains(&r.id) && !owned.contains_key(&r.id) {
+                        badges.push(("NOVÉ", pal.accent));
                     }
                     for (text, col) in badges {
                         let g = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(12.0), col);
@@ -2056,6 +2280,15 @@ fn changelog_ui(ui: &mut egui::Ui, pal: Palette) {
         } else {
             ui.add(egui::Label::new(RichText::new(clean).size(12.5).color(pal.muted)).wrap());
         }
+    }
+}
+
+/// „1 nový titul“, „3 nové tituly“, „5 nových titulů“.
+fn czech_new_titles(n: usize) -> String {
+    match n {
+        1 => "1 nový titul".to_string(),
+        2..=4 => format!("{n} nové tituly"),
+        _ => format!("{n} nových titulů"),
     }
 }
 
