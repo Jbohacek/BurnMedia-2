@@ -14,3 +14,8 @@
 {"v":1,"id":"01M948NEJGVWMNTVB4FGPRYA4B","ts":"2026-12-05T23:29:40Z","actor":"jbohacek","kind":"doc_saved","data":{"path":"idea.md"}}
 {"v":1,"id":"01M948NP2DGJGT61QF6KNG2CER","ts":"2026-12-05T23:29:48Z","actor":"jbohacek","kind":"doc_saved","data":{"path":"idea.md"}}
 {"v":1,"id":"01M948NYJN1VQBB8HBDAARBK07","ts":"2026-12-05T23:29:57Z","actor":"jbohacek","kind":"doc_saved","data":{"path":"idea.md"}}
+{"v":1,"id":"01M949MM258WM8VWDJ3JY9YK5S","ts":"2026-12-05T23:46:42Z","actor":"jbohacek","kind":"updated","ticket":"BUR-2","data":{"fields":["model","effort"],"from":{"model":null,"effort":null},"to":{"model":"opus","effort":"high"}}}
+{"v":1,"id":"01M949MMANT2EN86AWVS7HGFJP","ts":"2026-12-05T23:46:42Z","actor":"jbohacek","kind":"updated","ticket":"BUR-4","data":{"fields":["model","effort"],"from":{"model":null,"effort":null},"to":{"model":"sonnet","effort":"medium"}}}
+{"v":1,"id":"01M949MMJF2C4J7TYCQEAMKNDS","ts":"2026-12-05T23:46:42Z","actor":"jbohacek","kind":"updated","ticket":"BUR-5","data":{"fields":["model","effort"],"from":{"model":null,"effort":null},"to":{"model":"sonnet","effort":"medium"}}}
+{"v":1,"id":"01M949MMST283P02B63H1R8S7Y","ts":"2026-12-05T23:46:43Z","actor":"jbohacek","kind":"updated","ticket":"BUR-6","data":{"fields":["model","effort"],"from":{"model":null,"effort":null},"to":{"model":"opus","effort":"high"}}}
+{"v":1,"id":"01M949MN19D9KD2NY3TPN9EH89","ts":"2026-12-05T23:46:43Z","actor":"jbohacek","kind":"updated","ticket":"BUR-9","data":{"fields":["model","effort"],"from":{"model":null,"effort":null},"to":{"model":"sonnet","effort":"medium"}}}

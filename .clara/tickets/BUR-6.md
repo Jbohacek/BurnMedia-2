@@ -10,8 +10,10 @@ labels: [camelot]
 epic: BUR-1
 depends_on: [BUR-3, BUR-4, BUR-5]
 rank: i015
+model: opus
+effort: high
 created: 2026-12-05T23:28:50Z
-updated: 2026-12-05T23:28:50Z
+updated: 2026-12-05T23:46:43Z
 ---
 
 Uživatelská část Camelotu. Třetí záložka na obrazovce Hledat a stáhnout, vedle Katalog a Novinky, takže velké obrazovky zůstanou tři.

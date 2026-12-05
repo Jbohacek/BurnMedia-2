@@ -10,8 +10,10 @@ labels: [camelot]
 epic: BUR-1
 depends_on: [BUR-2]
 rank: i00p
+model: sonnet
+effort: medium
 created: 2026-12-05T23:28:49Z
-updated: 2026-12-05T23:28:49Z
+updated: 2026-12-05T23:46:42Z
 ---
 
 Funkce pro komunikaci s Camelotem, bez parsování a bez obrazovky. Využij stávající `download()` pro audioknihy a jeho znovupřihlášení při HTTP 401.

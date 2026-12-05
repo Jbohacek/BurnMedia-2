@@ -9,8 +9,10 @@ assignee: agent:claude
 labels: [camelot]
 epic: BUR-1
 rank: i009
+model: opus
+effort: high
 created: 2026-12-05T23:28:49Z
-updated: 2026-12-05T23:28:49Z
+updated: 2026-12-05T23:46:42Z
 ---
 
 Camelot vyžaduje přihlášení, takže jeho stránky neznáme. Tento úkol napíše pomůcku `--dump-camelot`, kterou **spustí člověk** na přihlášeném počítači a která uloží anonymizované HTML vzorky. Podle nich pak vzniknou parsery. Agent příkaz píše a zkouší jen na vyrobených stránkách, nikdy s účtem uživatele.
