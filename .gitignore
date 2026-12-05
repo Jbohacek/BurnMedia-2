@@ -1,0 +1,40 @@
+# Výstupy sestavení
+/target/
+/dist/
+*.exe
+*.pdb
+
+# Data aplikace – NIKDY do repozitáře (obsahují přihlašovací údaje, osobní knihovnu)
+settings.json
+library.json
+*.log
+Audioknihy/
+.stahovani/
+
+# Přihlašovací údaje a tajné klíče
+App.config
+*.config
+.env
+.env.*
+*.pfx
+*.p12
+*.key
+*.pem
+secrets.*
+credentials.*
+
+# Testovací a dočasné soubory
+*.iso
+*.iso.part
+*.part
+*.zip
+*.tmp
+
+# Editory a systém
+.vs/
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store

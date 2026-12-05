@@ -1,0 +1,3 @@
+# Statické linkování C runtime – exe pak nepotřebuje Visual C++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

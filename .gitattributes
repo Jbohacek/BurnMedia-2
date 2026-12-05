@@ -1,0 +1,8 @@
+# Jednotné konce řádků v repozitáři
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.manifest text eol=crlf
+
+# Binární soubory
+*.ico binary
+*.png binary
