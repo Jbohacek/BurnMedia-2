@@ -1,3 +1,6 @@
+# Závislosti nástroje Clara (stahují se příkazem npm ci)
+node_modules/
+
 # Výstupy sestavení
 /target/
 /dist/

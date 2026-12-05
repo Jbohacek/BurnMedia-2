@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "clara": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "clara-ipm",
+        "mcp",
+        "--as",
+        "agent:antigravity"
+      ]
+    }
+  }
+}
