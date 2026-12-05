@@ -33,16 +33,19 @@ a hodnoty parametrů podepsaných adres `sig`, `se`, `sv`, `uid` textem `REDACTE
 
 ## Kontrola před commitem
 
-Anonymizace je strojová a může něco minout. Než soubory zkopírujete sem, projděte je:
+Anonymizace je strojová a může něco minout. Než soubory zkopírujete sem, projděte je.
+Hledejte v PowerShellu ve složce se vzorky (`findstr` neumí diakritiku v UTF-8):
 
 1. **Jméno:** hledejte své jméno, příjmení a přezdívku, i bez diakritiky
    a v jiném tvaru (např. „Novák“, „Novak“, „Nováková“, „Honza“):
-   `findstr /s /i "novák novak" *.*`
-2. **Podepsané adresy:** `findstr /s /i "sig= se= sv= uid=" *.*`. Každý parametr
-   adresy (za `?` nebo `&`) musí mít hodnotu `REDACTED`. Slova jako `close=` nebo
-   `guid=` hledání najde také, ty nevadí.
-3. **E-maily:** `findstr /s "@ &#64; %40" *.*`. Zůstat smí jen
-   `anonym@example.invalid` a zavináče v CSS (`@media`, `@import`).
+   `Select-String -Path *.html,*.txt -Encoding utf8 -Pattern 'novák','novak','honza'`
+2. **Podepsané adresy:**
+   `Select-String -Path *.html,*.txt -Encoding utf8 -Pattern 'sig=','se=','sv=','uid=' -SimpleMatch`.
+   Každý parametr adresy (za `?` nebo `&`) musí mít hodnotu `REDACTED`. Slova jako
+   `close=` nebo `guid=` hledání najde také, ty nevadí.
+3. **E-maily:**
+   `Select-String -Path *.html,*.txt -Encoding utf8 -Pattern '@','&#64;','&#x40;','%40' -SimpleMatch`.
+   Zůstat smí jen `anonym@example.invalid` a zavináče v CSS (`@media`, `@import`).
 4. **Tokeny:** projděte skrytá pole formulářů (`type="hidden"`) a skripty.
    Dlouhé náhodné řetězce (tokeny relace, CSRF) nahraďte textem `ANONYM`.
 5. **Texty článků:** záložka Články může obsahovat perexy nebo úryvky. Ty

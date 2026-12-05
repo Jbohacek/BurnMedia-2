@@ -507,14 +507,66 @@ fn same_page(a: &str, b: &str) -> bool {
     matches!((norm(a), norm(b)), (Some(x), Some(y)) if x == y)
 }
 
-/// Odkaz na vydání ze stránky titulu: adresa pod cestou titulu, která není EPUB ani záložka.
-fn find_issue_link(title_url: &str, html: &str) -> Option<String> {
-    let prefix = reqwest::Url::parse(title_url).ok()?.path().trim_end_matches('/').to_string() + "/";
+/// Cesta pod adresou `url` (s lomítkem na konci), např. `/camelot/17/`.
+fn sub_path(url: &str) -> Option<String> {
+    Some(reqwest::Url::parse(url).ok()?.path().trim_end_matches('/').to_string() + "/")
+}
+
+/// Odkazy pod cestou titulu, které nejsou EPUB ani záložka, jako (text, adresa).
+/// Mohou to být vydání, ale i články – proto se nestahují bez dalšího sítka.
+fn title_subpage_links(title_url: &str, html: &str) -> Vec<(String, String)> {
+    let Some(prefix) = sub_path(title_url) else { return Vec::new() };
     page_links(title_url, html)
         .into_iter()
         .filter_map(|(text, u, _)| u.map(|u| (text, u)))
-        .find(|(text, u)| u.path().starts_with(&prefix) && !is_epub(text, u.as_str()) && !is_tab_label(text))
-        .map(|(_, u)| u.to_string())
+        .filter(|(text, u)| u.path().starts_with(&prefix) && !is_epub(text, u.as_str()) && !is_tab_label(text))
+        .map(|(text, u)| (text, u.to_string()))
+        .collect()
+}
+
+/// Obsahuje text datum („26. 11. 2026“, „24.09.2026“ nebo „2026-11-26“)?
+fn has_date(text: &str) -> bool {
+    let s: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let run = |i: usize| s.iter().skip(i).take_while(|c| c.is_ascii_digit()).count();
+    (0..s.len()).any(|i| {
+        let a = run(i);
+        let dmy = (1..=2).contains(&a) && s.get(i + a) == Some(&'.') && {
+            let j = i + a + 1;
+            let b = run(j);
+            (1..=2).contains(&b) && s.get(j + b) == Some(&'.') && run(j + b + 1) == 4
+        };
+        let iso = a == 4 && s.get(i + 4) == Some(&'-') && run(i + 5) == 2 && s.get(i + 7) == Some(&'-') && run(i + 8) == 2;
+        dmy || iso
+    })
+}
+
+/// Odkaz na vydání ze stránky titulu: odkaz pod cestou titulu, jehož text je datum nebo obsahuje „vydání“.
+fn find_issue_link(title_url: &str, html: &str) -> Option<String> {
+    title_subpage_links(title_url, html)
+        .into_iter()
+        .find(|(text, _)| has_date(text) || text.to_lowercase().contains("vydání"))
+        .map(|(_, u)| u)
+}
+
+/// Odpověď na otázku 1: vede `/camelot/<číslo>` na stálý titul, nebo na nejnovější vydání?
+fn title_verdict(requested: &str, final_url: &str, status: u16, issue_url: Option<&str>) -> String {
+    if !(200..300).contains(&status) {
+        return format!("NELZE URČIT – titul vrátil HTTP {status} ({final_url}). Platí přihlášení i pro Camelot?");
+    }
+    if !same_page(requested, final_url) {
+        let under_title = sub_path(requested).zip(reqwest::Url::parse(final_url).ok()).is_some_and(|(p, u)| u.path().starts_with(&p));
+        return if under_title {
+            format!("/camelot/<číslo> PŘESMĚRUJE pod adresu titulu → vede na nejnovější vydání ({final_url}).")
+        } else {
+            format!("NELZE URČIT – přesměrováno mimo titul na {final_url} (přihlašovací nebo chybová stránka?).")
+        };
+    }
+    match issue_url {
+        Some(u) => format!("/camelot/<číslo> je STÁLÁ stránka titulu; aktuální vydání má vlastní adresu {u}."),
+        None => "/camelot/<číslo> se nepřesměrovává a nemá odkaz na vydání → stálá adresa titulu, \
+                 která ukazuje rovnou nejnovější vydání (ověřte v 02-titul.html)."
+            .to_string(),
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -646,8 +698,8 @@ fn dump_camelot(dir: PathBuf, names: &[String]) -> i32 {
 
     let Some(title) = d.fetch(&title_url) else { return d.finish(1) };
     d.save("02-titul.html", &title);
-    let redirected = !same_page(&title_url, &title.url);
-    let issue_url = if redirected { None } else { find_issue_link(&title.url, &title.html) };
+    let title_ok = (200..300).contains(&title.status) && same_page(&title_url, &title.url);
+    let issue_url = if title_ok { find_issue_link(&title.url, &title.html) } else { None };
     let issue = issue_url.as_deref().and_then(|u| d.fetch(u));
     if let Some(i) = &issue {
         d.save("03-vydani.html", i);
@@ -671,16 +723,17 @@ fn dump_camelot(dir: PathBuf, names: &[String]) -> i32 {
     d.say("=== Souhrn ===");
     d.say(&format!("Titul: požadováno {title_url}"));
     d.say(&format!("       skončilo na {} (HTTP {})", title.url, title.status));
-    let verdict = if redirected {
-        format!("/camelot/<číslo> PŘESMĚRUJE na jinou adresu → vede na nejnovější vydání ({}).", title.url)
-    } else if let Some(u) = &issue_url {
-        format!("/camelot/<číslo> je STÁLÁ stránka titulu; aktuální vydání má vlastní adresu {u}.")
-    } else {
-        "/camelot/<číslo> se nepřesměrovává a nemá odkaz na vydání → stálá adresa titulu, \
-         která ukazuje rovnou nejnovější vydání (ověřte v 02-titul.html)."
-            .to_string()
-    };
+    let verdict = title_verdict(&title_url, &title.url, title.status, issue_url.as_deref());
     d.say(&format!("Otázka 1: {verdict}"));
+    if title_ok && issue_url.is_none() {
+        let other = title_subpage_links(&title.url, &title.html);
+        if !other.is_empty() {
+            d.say("  Odkazy pod adresou titulu, které nevypadají jako vydání (nestaženo):");
+        }
+        for (text, u) in other.iter().take(10) {
+            d.say(&format!("    {text} → {u}"));
+        }
+    }
     d.say(&format!("Záložky hledány na: {}", issue_page.url));
     for (label, tab) in &tabs {
         let line = match tab {
@@ -792,6 +845,40 @@ mod tests {
 
         let epubs = epub_links(title, page);
         assert_eq!(epubs, vec![("Svodka (EPUB)".to_string(), "https://biblio.oui.technology/x.epub".to_string())]);
+    }
+
+    #[test]
+    fn issue_link_skips_articles() {
+        let title = "https://biblio.oui.technology/camelot/17";
+        let html = r#"<a href="/camelot/17/clanek/991">Vláda schválila rozpočet</a>
+<a href="/camelot/17/rubrika/3">Domácí</a>
+<a href="/camelot/17/v/2026-11-26">26. 11. 2026</a>"#;
+        assert_eq!(find_issue_link(title, html).as_deref(), Some("https://biblio.oui.technology/camelot/17/v/2026-11-26"));
+        assert_eq!(find_issue_link(title, r#"<a href="/camelot/17/clanek/991">Vláda schválila rozpočet</a>"#), None);
+        let html = r#"<a href="/camelot/17/x">Aktuální vydání</a>"#;
+        assert_eq!(find_issue_link(title, html).as_deref(), Some("https://biblio.oui.technology/camelot/17/x"));
+        assert_eq!(title_subpage_links(title, html).len(), 1);
+    }
+
+    #[test]
+    fn dates_in_link_text() {
+        for yes in ["26. 11. 2026", "24.09.2026", "vydání z 2026-11-26", "Pá 5. 12. 2026"] {
+            assert!(has_date(yes), "{yes}");
+        }
+        for no in ["Vláda schválila rozpočet", "Strana 12", "1. 2. 26", "2026"] {
+            assert!(!has_date(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn verdict_for_title_address() {
+        let t = "https://biblio.oui.technology/camelot/17";
+        assert!(title_verdict(t, t, 401, None).starts_with("NELZE URČIT"));
+        assert!(title_verdict(t, "https://biblio.oui.technology/biblio/login", 200, None).starts_with("NELZE URČIT"));
+        assert!(title_verdict(t, "https://biblio.oui.technology/camelot/170", 200, None).starts_with("NELZE URČIT"));
+        assert!(title_verdict(t, &format!("{t}/2026-12-05"), 200, None).contains("nejnovější vydání"));
+        assert!(title_verdict(t, &format!("{t}/"), 200, Some("x")).contains("STÁLÁ"));
+        assert!(title_verdict(t, t, 200, None).contains("stálá adresa titulu"));
     }
 
     #[test]
