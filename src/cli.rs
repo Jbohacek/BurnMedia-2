@@ -3,6 +3,7 @@
 //!   burnmedia.exe --diag                         vypíše mechaniky a vložená média
 //!   burnmedia.exe --make-iso OUT.iso CESTA...    vytvoří ISO z daných souborů/složek
 //!   burnmedia.exe --burn ZAŘÍZENÍ CESTA...       vypálí data (ZAŘÍZENÍ = písmeno, např. E:)
+//!   burnmedia.exe --dump-camelot SLOŽKA [JMÉNO...] uloží anonymizované vzorky stránek Camelotu
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -35,6 +36,7 @@ pub fn run() -> Option<i32> {
         "--burn" if args.len() >= 3 => burn(&args[1], &args[2..]),
         "--import" if args.len() >= 2 => import(&args[1..]),
         "--test-web" => test_web(),
+        "--dump-camelot" if args.len() >= 2 => dump_camelot(PathBuf::from(&args[1]), &args[2..]),
         "--version" | "-v" => {
             println!("{}", crate::util::version_line());
             0
@@ -47,6 +49,7 @@ pub fn run() -> Option<i32> {
             println!("  --burn E: CESTA...            vypálí soubory na disk v mechanice E:");
             println!("  --test-web                    ověří spojení s webem Biblio (hledání, detail, přihlášení, stažení)");
             println!("  --import SLOŽKA...            přidá do knihovny již stažené knihy (např. ze staré aplikace)");
+            println!("  --dump-camelot SLOŽKA [JMÉNO...]  uloží anonymizované vzorky stránek Camelotu (JMÉNO = jméno, které web ukazuje po přihlášení)");
             2
         }
     };
@@ -301,4 +304,499 @@ Přihlášení přeskočeno – v Nastavení nejsou uložené přihlašovací ú
     println!("
 Protokol: {}", crate::log::log_path().display());
     i32::from(fails > 0)
+}
+
+// ---------------------------------------------------------------------------
+// Camelot: vzorky stránek pro psaní parserů (--dump-camelot)
+//
+// Spouští ho člověk na přihlášeném počítači. Stahuje jen seznam titulů, jeden
+// titul, jeho aktuální vydání a záložky Články, Rubriky a Jiná vydání. Nikdy
+// nestahuje EPUB ani texty článků a nic neukládá mimo zadanou složku (ani do
+// protokolu aplikace nepíše adresy ani obsah stránek).
+
+const ANON_NAME: &str = "ANONYM";
+const ANON_EMAIL: &str = "anonym@example.invalid";
+const ANON_PARAM: &str = "REDACTED";
+
+/// Parametry podepsaných adres, jejichž hodnoty se ze vzorků mažou.
+const SIGNED_PARAMS: [&str; 4] = ["sig", "se", "sv", "uid"];
+/// Co smí stát před názvem parametru, aby šlo opravdu o parametr adresy (ne o `close=`, `guid=`…).
+const PARAM_PREFIXES: [&str; 6] = ["?", "&", "&amp;", "\\u0026", "%26", "%3f"];
+/// Podoby zavináče v HTML a v adresách.
+const AT_FORMS: [&str; 4] = ["@", "&#64;", "&#x40;", "%40"];
+
+/// Záložky vydání a soubory, do kterých se uloží, pokud mají vlastní adresu.
+const CAMELOT_TABS: [(&str, &str); 3] =
+    [("Články", "04-clanky.html"), ("Rubriky", "05-rubriky.html"), ("Jiná vydání", "06-jina-vydani.html")];
+
+/// Odstraní ze stránky jména a údaje přihlášeného uživatele, e-maily a hodnoty
+/// podepsaných parametrů adres (`sig`, `se`, `sv`, `uid`).
+/// `secrets` jsou přihlašovací jméno, zobrazované jméno a hodnoty cookies.
+pub fn anonymize(html: &str, secrets: &[String]) -> String {
+    let mut secrets: Vec<&str> = secrets.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    // Delší dřív, aby se celé jméno nahradilo vcelku a ne po částech.
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.chars().count()));
+    let mut out = html.to_string();
+    for s in secrets {
+        out = replace_ci(&out, s, ANON_NAME);
+    }
+    redact_params(&redact_emails(&out))
+}
+
+/// Nahradí všechny výskyty `needle` bez ohledu na velikost písmen (i s diakritikou).
+fn replace_ci(hay: &str, needle: &str, with: &str) -> String {
+    let needle: Vec<char> = needle.chars().collect();
+    if needle.is_empty() {
+        return hay.to_string();
+    }
+    let matches_at = |rest: &str| -> Option<usize> {
+        let mut chars = rest.char_indices();
+        for n in &needle {
+            let (_, c) = chars.next()?;
+            if !c.to_lowercase().eq(n.to_lowercase()) {
+                return None;
+            }
+        }
+        Some(chars.next().map_or(rest.len(), |(i, _)| i))
+    };
+    let mut out = String::with_capacity(hay.len());
+    let mut rest = hay;
+    while let Some(c) = rest.chars().next() {
+        if let Some(len) = matches_at(rest) {
+            out.push_str(with);
+            rest = &rest[len..];
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+
+fn starts_with_ci(b: &[u8], at: usize, what: &str) -> bool {
+    b.len() >= at + what.len() && b[at..at + what.len()].eq_ignore_ascii_case(what.as_bytes())
+}
+
+fn redact_emails(s: &str) -> String {
+    let is_local = |c: u8| c.is_ascii_alphanumeric() || b"._%+-".contains(&c);
+    let is_domain = |c: u8| c.is_ascii_alphanumeric() || c == b'.' || c == b'-';
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let (mut last, mut i) = (0, 0);
+    while i < b.len() {
+        let Some(at) = AT_FORMS.iter().find(|f| starts_with_ci(b, i, f)) else {
+            i += 1;
+            continue;
+        };
+        let mut start = i;
+        while start > last && is_local(b[start - 1]) {
+            start -= 1;
+        }
+        let mut end = i + at.len();
+        while end < b.len() && is_domain(b[end]) {
+            end += 1;
+        }
+        while end > i + at.len() && matches!(b[end - 1], b'.' | b'-') {
+            end -= 1;
+        }
+        let domain = &s[i + at.len()..end];
+        if start < i && domain.contains('.') && !domain.starts_with('.') {
+            out.push_str(&s[last..start]);
+            out.push_str(ANON_EMAIL);
+            last = end;
+            i = end;
+        } else {
+            i += at.len();
+        }
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+fn redact_params(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let (mut last, mut i) = (0, 0);
+    while i < b.len() {
+        let hit = SIGNED_PARAMS.iter().find(|p| {
+            starts_with_ci(b, i, p)
+                && b.get(i + p.len()) == Some(&b'=')
+                && PARAM_PREFIXES.iter().any(|f| i >= f.len() && b[i - f.len()..i].eq_ignore_ascii_case(f.as_bytes()))
+        });
+        let Some(p) = hit else {
+            i += 1;
+            continue;
+        };
+        let start = i + p.len() + 1;
+        let mut end = start;
+        while end < b.len() && !b"&\"'<> \t\r\n#\\".contains(&b[end]) {
+            end += 1;
+        }
+        if end > start {
+            out.push_str(&s[last..start]);
+            out.push_str(ANON_PARAM);
+            last = end;
+        }
+        i = end.max(i + 1);
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+/// Co se ze vzorků maže: přihlašovací jméno (i jeho část před @) a jména zadaná na příkazové řádce.
+fn secrets_for(login: &str, names: &[String]) -> Vec<String> {
+    let mut v = vec![login.trim().to_string()];
+    if let Some((local, _)) = login.trim().split_once('@') {
+        if local.chars().count() >= 3 {
+            v.push(local.to_string());
+        }
+    }
+    for n in names {
+        v.push(n.trim().to_string());
+        v.extend(n.split_whitespace().filter(|p| p.chars().count() >= 3).map(String::from));
+    }
+    v.retain(|s| s.chars().count() >= 2);
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Odkazy stránky jako (text, absolutní adresa, původní href).
+fn page_links(page_url: &str, html: &str) -> Vec<(String, Option<reqwest::Url>, String)> {
+    let base = reqwest::Url::parse(page_url).ok();
+    let doc = scraper::Html::parse_document(html);
+    let a = scraper::Selector::parse("a").unwrap();
+    doc.select(&a)
+        .map(|e| {
+            let text = e.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+            let href = e.value().attr("href").unwrap_or("").trim().to_string();
+            let url = base.as_ref().filter(|_| !href.is_empty()).and_then(|b| b.join(&href).ok());
+            (text, url, href)
+        })
+        .collect()
+}
+
+/// Je to cesta `/camelot/<číslo>` (titul)?
+fn is_title_path(url: &reqwest::Url) -> bool {
+    let path = url.path().trim_end_matches('/');
+    path.strip_prefix("/camelot/").is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// První odkaz na titul ze seznamu /camelot.
+fn find_title_link(page_url: &str, html: &str) -> Option<String> {
+    page_links(page_url, html).into_iter().filter_map(|(_, u, _)| u).find(is_title_path).map(String::from)
+}
+
+fn is_epub(text: &str, url: &str) -> bool {
+    text.to_lowercase().contains("epub") || url.to_lowercase().contains("epub")
+}
+
+fn is_tab_label(text: &str) -> bool {
+    let t = text.to_lowercase();
+    CAMELOT_TABS.iter().any(|(l, _)| t.starts_with(&l.to_lowercase()))
+}
+
+/// Stejná stránka bez ohledu na kotvu (#…) a koncové lomítko.
+fn same_page(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        reqwest::Url::parse(s).ok().map(|mut u| {
+            u.set_fragment(None);
+            u.to_string().trim_end_matches('/').to_string()
+        })
+    };
+    matches!((norm(a), norm(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// Odkaz na vydání ze stránky titulu: adresa pod cestou titulu, která není EPUB ani záložka.
+fn find_issue_link(title_url: &str, html: &str) -> Option<String> {
+    let prefix = reqwest::Url::parse(title_url).ok()?.path().trim_end_matches('/').to_string() + "/";
+    page_links(title_url, html)
+        .into_iter()
+        .filter_map(|(text, u, _)| u.map(|u| (text, u)))
+        .find(|(text, u)| u.path().starts_with(&prefix) && !is_epub(text, u.as_str()) && !is_tab_label(text))
+        .map(|(_, u)| u.to_string())
+}
+
+#[derive(Debug, PartialEq)]
+enum Tab {
+    /// Na stránce není odkaz s tímto textem (možná přepínač bez odkazu).
+    Missing,
+    /// Odkaz vede na tutéž stránku (kotva, javascript:, stejná adresa).
+    SamePage(String),
+    /// Samostatná adresa.
+    Separate(String),
+}
+
+fn find_tab(page_url: &str, html: &str, label: &str) -> Tab {
+    let label = label.to_lowercase();
+    let found = page_links(page_url, html).into_iter().find(|(t, _, _)| t.to_lowercase().starts_with(&label));
+    let Some((_, url, href)) = found else { return Tab::Missing };
+    let lower = href.to_lowercase();
+    match url {
+        Some(u) if !lower.starts_with('#') && !lower.starts_with("javascript:") && !same_page(u.as_str(), page_url) => {
+            Tab::Separate(u.to_string())
+        }
+        _ => Tab::SamePage(href),
+    }
+}
+
+/// Odkazy na EPUB jako (text, adresa) – jen k vypsání, nikdy se nestahují.
+fn epub_links(page_url: &str, html: &str) -> Vec<(String, String)> {
+    page_links(page_url, html)
+        .into_iter()
+        .filter(|(t, u, h)| is_epub(t, u.as_ref().map_or(h.as_str(), |u| u.as_str())))
+        .map(|(t, u, h)| (t, u.map_or(h, String::from)))
+        .collect()
+}
+
+struct DumpPage {
+    url: String,
+    status: u16,
+    html: String,
+}
+
+struct Dumper {
+    biblio: crate::biblio::Biblio,
+    dir: PathBuf,
+    secrets: Vec<String>,
+    report: Vec<String>,
+}
+
+impl Dumper {
+    fn anon(&self, s: &str) -> String {
+        let mut secrets = self.secrets.clone();
+        secrets.extend(self.biblio.cookie_values().into_iter().filter(|v| v.chars().count() >= 4));
+        anonymize(s, &secrets)
+    }
+
+    /// Řádek souhrnu – vypíše se a uloží do souhrn.txt (anonymizovaný).
+    fn say(&mut self, line: &str) {
+        let line = self.anon(line);
+        println!("{line}");
+        self.report.push(line);
+    }
+
+    fn fetch(&mut self, url: &str) -> Option<DumpPage> {
+        let host = |s: &str| reqwest::Url::parse(s).ok().and_then(|u| u.host_str().map(String::from));
+        if host(url).is_none() || host(url) != host(crate::biblio::BASE) || is_epub("", url) {
+            self.say(&format!("[PŘESKOČENO] {url} – mimo Biblio nebo EPUB, nestahuji"));
+            return None;
+        }
+        match self.biblio.fetch_page(url) {
+            Ok((url, status, html)) => Some(DumpPage { url, status, html }),
+            Err(e) => {
+                self.say(&format!("[CHYBA] {url}: {e}"));
+                None
+            }
+        }
+    }
+
+    fn save(&mut self, file: &str, page: &DumpPage) {
+        let html = self.anon(&page.html);
+        match std::fs::write(self.dir.join(file), html.as_bytes()) {
+            Ok(()) => self.say(&format!("Uloženo {file}: HTTP {}, {} kB, {}", page.status, html.len() / 1024, page.url)),
+            Err(e) => self.say(&format!("[CHYBA] {file}: {e}")),
+        }
+        if !(200..300).contains(&page.status) {
+            self.say(&format!("  Pozor: stránka vrátila HTTP {} – vzorek nejspíš není to, co hledáme.", page.status));
+        }
+    }
+
+    fn finish(&self, code: i32) -> i32 {
+        if let Err(e) = std::fs::write(self.dir.join("souhrn.txt"), self.report.join("\n") + "\n") {
+            println!("CHYBA: souhrn.txt: {e}");
+        }
+        println!("\nVzorky jsou ve složce {}.", self.dir.display());
+        println!("Před commitem je zkontrolujte podle tests/fixtures/camelot/README.md (jméno, sig=, @).");
+        crate::log::write(&format!("dump-camelot: konec, kód {code}"));
+        code
+    }
+}
+
+fn dump_camelot(dir: PathBuf, names: &[String]) -> i32 {
+    println!("{}\n", crate::util::version_line());
+    crate::log::write("=== dump-camelot ===");
+    let settings = crate::library::Settings::load();
+    if !settings.has_credentials() {
+        println!("CHYBA: v Nastavení nejsou uložené přihlašovací údaje. Camelot bez přihlášení nejde.");
+        return 1;
+    }
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        println!("CHYBA: složku {} nelze vytvořit: {e}", dir.display());
+        return 1;
+    }
+    let biblio = crate::biblio::Biblio::new();
+    if let Err(e) = biblio.login(&settings.username, &settings.password()) {
+        println!("CHYBA: {e}");
+        return 1;
+    }
+    let secrets = secrets_for(&settings.username, names);
+    let mut d = Dumper { biblio, dir, secrets, report: Vec::new() };
+    if names.is_empty() {
+        d.say("Pozor: nezadali jste JMÉNO, které web ukazuje po přihlášení. Maže se jen přihlašovací e-mail.");
+    }
+
+    let list_url = format!("{}/camelot", crate::biblio::BASE);
+    let Some(list) = d.fetch(&list_url) else { return d.finish(1) };
+    d.save("01-camelot.html", &list);
+    let Some(title_url) = find_title_link(&list.url, &list.html) else {
+        d.say("CHYBA: na stránce /camelot není odkaz /camelot/<číslo>. Zkontrolujte 01-camelot.html.");
+        return d.finish(1);
+    };
+
+    let Some(title) = d.fetch(&title_url) else { return d.finish(1) };
+    d.save("02-titul.html", &title);
+    let redirected = !same_page(&title_url, &title.url);
+    let issue_url = if redirected { None } else { find_issue_link(&title.url, &title.html) };
+    let issue = issue_url.as_deref().and_then(|u| d.fetch(u));
+    if let Some(i) = &issue {
+        d.save("03-vydani.html", i);
+    }
+    let issue_page = issue.as_ref().unwrap_or(&title);
+
+    let mut tabs = Vec::new();
+    let mut tab_pages = Vec::new();
+    for (label, file) in CAMELOT_TABS {
+        let tab = find_tab(&issue_page.url, &issue_page.html, label);
+        if let Tab::Separate(u) = &tab {
+            if let Some(p) = d.fetch(u) {
+                d.save(file, &p);
+                tab_pages.push((file, p));
+            }
+        }
+        tabs.push((label, tab));
+    }
+
+    d.say("");
+    d.say("=== Souhrn ===");
+    d.say(&format!("Titul: požadováno {title_url}"));
+    d.say(&format!("       skončilo na {} (HTTP {})", title.url, title.status));
+    let verdict = if redirected {
+        format!("/camelot/<číslo> PŘESMĚRUJE na jinou adresu → vede na nejnovější vydání ({}).", title.url)
+    } else if let Some(u) = &issue_url {
+        format!("/camelot/<číslo> je STÁLÁ stránka titulu; aktuální vydání má vlastní adresu {u}.")
+    } else {
+        "/camelot/<číslo> se nepřesměrovává a nemá odkaz na vydání → stálá adresa titulu, \
+         která ukazuje rovnou nejnovější vydání (ověřte v 02-titul.html)."
+            .to_string()
+    };
+    d.say(&format!("Otázka 1: {verdict}"));
+    d.say(&format!("Záložky hledány na: {}", issue_page.url));
+    for (label, tab) in &tabs {
+        let line = match tab {
+            Tab::Separate(u) => format!("SAMOSTATNÁ adresa {u}"),
+            Tab::SamePage(h) => format!("část téže stránky (odkaz „{h}“)"),
+            Tab::Missing => "odkaz nenalezen – nejspíš přepínač na téže stránce, ověřte ručně".to_string(),
+        };
+        d.say(&format!("Otázka 2 – {label}: {line}"));
+    }
+
+    let mut pages = vec![("02-titul.html", &title)];
+    if let Some(i) = &issue {
+        pages.push(("03-vydani.html", i));
+    }
+    pages.extend(tab_pages.iter().map(|(f, p)| (*f, p)));
+    let mut epubs: Vec<(String, String, &str)> = Vec::new();
+    for (file, p) in pages {
+        for (text, link) in epub_links(&p.url, &p.html) {
+            if !epubs.iter().any(|(_, l, _)| *l == link) {
+                epubs.push((text, link, file));
+            }
+        }
+    }
+    d.say("");
+    d.say("Odkazy na EPUB (nestaženo):");
+    if epubs.is_empty() {
+        d.say("  žádné");
+    }
+    for (text, link, file) in epubs {
+        d.say(&format!("  {text} → {link} ({file})"));
+    }
+    d.finish(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anonymize_removes_user_data() {
+        let html = r#"<div class="user">Přihlášen: Jan Novák (jan.novak@seznam.cz)</div>
+<p>JAN NOVÁK, novák</p>
+<a href="mailto:jan.novak&#64;seznam.cz">napsat</a> <span>kontakt: x.y%40example.org</span>
+<a href="/camelot/12/epub?sv=2024-01-01&amp;se=2026-12-07T10%3A00Z&amp;sig=abc%2Fdef%3D&amp;uid=4711">Celé vydání (EPUB)</a>
+<a href="https://cdn.example.com/f.epub?Sig=XYZ&uid=99#x">Svodka</a>
+<script>var s = "a.epub?x=1\u0026sig=Q1W2\u0026se=2026";</script>
+<input type="hidden" name="token" value="cookie-tajne-1234">"#;
+        let secrets = secrets_for("jan.novak@seznam.cz", &["Jan Novák".to_string()]);
+        let mut secrets = secrets;
+        secrets.push("cookie-tajne-1234".into());
+        let out = anonymize(html, &secrets);
+        for leaked in ["Novák", "NOVÁK", "novák", "jan.novak", "seznam.cz", "x.y", "abc", "4711", "XYZ", "99#", "Q1W2", "2026-12-07", "tajne"] {
+            assert!(!out.contains(leaked), "zůstalo „{leaked}“ v:\n{out}");
+        }
+        assert!(!out.contains("sv=2024"));
+        assert!(out.contains("Přihlášen: ANONYM (ANONYM)"));
+        assert!(out.contains("sig=REDACTED&amp;uid=REDACTED\">Celé vydání (EPUB)"));
+        assert!(out.contains("Sig=REDACTED&uid=REDACTED#x"));
+        assert!(out.contains(r"\u0026sig=REDACTED\u0026se=REDACTED"));
+        assert!(out.contains(r#"value="ANONYM""#));
+    }
+
+    #[test]
+    fn anonymize_keeps_similar_words() {
+        let html = r#"<a href="/x?close=1&guid=7&design=3&response=ok&case=2">x</a>
+<style>@media (max-width: 600px) { a { color: red } }</style>
+<p>Janáček, sigma=1, svatý, user @ home</p>"#;
+        let out = anonymize(html, &secrets_for("jn@a.cz", &[]));
+        let expected = html.replace("jn@a.cz", ANON_EMAIL);
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn secrets_include_login_local_part_and_name_parts() {
+        let s = secrets_for(" jan.novak@seznam.cz ", &["Jan Novák".into()]);
+        assert!(s.contains(&"jan.novak@seznam.cz".to_string()));
+        assert!(s.contains(&"jan.novak".to_string()));
+        assert!(s.contains(&"Jan Novák".to_string()));
+        assert!(s.contains(&"Novák".to_string()));
+        assert!(s.contains(&"Jan".to_string()));
+    }
+
+    const LIST: &str = r#"<a href="/camelot">Camelot</a><a href="/camelot/about">O službě</a>
+<a href="/camelot/17">Deník N</a><a href="https://biblio.oui.technology/camelot/18/">Computer</a>"#;
+
+    #[test]
+    fn title_link_from_list() {
+        let base = "https://biblio.oui.technology/camelot";
+        assert_eq!(find_title_link(base, LIST).as_deref(), Some("https://biblio.oui.technology/camelot/17"));
+        assert_eq!(find_title_link(base, "<a href='/camelot/x1'>x</a>"), None);
+    }
+
+    #[test]
+    fn issue_link_and_tabs() {
+        let title = "https://biblio.oui.technology/camelot/17";
+        let html = r#"<a href="/camelot/17/clanky">Články</a>
+<a href="/camelot/17/2026-12-05/epub">Celé vydání (EPUB)</a>
+<a href="/camelot/17/2026-12-05">5. 12. 2026</a>"#;
+        assert_eq!(find_issue_link(title, html).as_deref(), Some("https://biblio.oui.technology/camelot/17/2026-12-05"));
+        assert_eq!(find_issue_link(title, LIST), None);
+
+        let page = r##"<ul><li><a href="#clanky">Články (25)</a></li><li><a href="javascript:void(0)">Rubriky</a></li>
+<li><a href="?tab=jina">Jiná vydání</a></li></ul><a href="/x.epub">Svodka (EPUB)</a>"##;
+        assert_eq!(find_tab(title, page, "Články"), Tab::SamePage("#clanky".into()));
+        assert_eq!(find_tab(title, page, "Rubriky"), Tab::SamePage("javascript:void(0)".into()));
+        assert_eq!(find_tab(title, page, "Jiná vydání"), Tab::Separate(format!("{title}?tab=jina")));
+        assert_eq!(find_tab(title, "<p>Články</p>", "Články"), Tab::Missing);
+        assert_eq!(find_tab(title, r#"<a href="/camelot/17/">Rubriky</a>"#, "Rubriky"), Tab::SamePage("/camelot/17/".into()));
+
+        let epubs = epub_links(title, page);
+        assert_eq!(epubs, vec![("Svodka (EPUB)".to_string(), "https://biblio.oui.technology/x.epub".to_string())]);
+    }
+
+    #[test]
+    fn same_page_ignores_fragment_and_slash() {
+        assert!(same_page("https://biblio.oui.technology/camelot/17", "https://biblio.oui.technology/camelot/17/#a"));
+        assert!(!same_page("https://biblio.oui.technology/camelot/17", "https://biblio.oui.technology/camelot/17/2026-12-05"));
+    }
 }

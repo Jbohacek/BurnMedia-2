@@ -7,6 +7,7 @@ compile_error!("BurnMedia je aplikace pouze pro Windows (používá IMAPI2).");
 
 mod app;
 mod biblio;
+mod camelot;
 mod cli;
 mod demo;
 mod downloads;

@@ -9,6 +9,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use scraper::{ElementRef, Html, Selector};
@@ -80,6 +81,7 @@ impl BookDetail {
 
 pub struct Biblio {
     client: reqwest::blocking::Client,
+    cookies: Arc<reqwest::cookie::Jar>,
     logged_in: AtomicBool,
 }
 
@@ -103,14 +105,15 @@ fn first_number(s: &str) -> Option<u32> {
 
 impl Biblio {
     pub fn new() -> Self {
+        let cookies = Arc::new(reqwest::cookie::Jar::default());
         let client = reqwest::blocking::Client::builder()
-            .cookie_store(true)
+            .cookie_provider(cookies.clone())
             .user_agent(concat!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) BurnMedia/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(20))
             .timeout(None)
             .build()
             .expect("HTTP klient");
-        Biblio { client, logged_in: AtomicBool::new(false) }
+        Biblio { client, cookies, logged_in: AtomicBool::new(false) }
     }
 
     pub fn is_logged_in(&self) -> bool {
@@ -128,6 +131,28 @@ impl Biblio {
             return Err(format!("Web Biblio vrátil chybu {}", resp.status()));
         }
         resp.text().map_err(|e| format!("Chyba při čtení odpovědi: {e}"))
+    }
+
+    /// Stáhne stránku tak, jak je: vrátí adresu po přesměrování, stav HTTP a HTML.
+    pub fn fetch_page(&self, url: &str) -> Result<(String, u16, String), String> {
+        let resp = self
+            .client
+            .get(url)
+            .timeout(Duration::from_secs(60))
+            .send()
+            .map_err(|e| format!("Nelze se připojit k webu Biblio: {e}"))?;
+        let final_url = resp.url().to_string();
+        let status = resp.status().as_u16();
+        let html = resp.text().map_err(|e| format!("Chyba při čtení odpovědi: {e}"))?;
+        Ok((final_url, status, html))
+    }
+
+    /// Hodnoty cookies, které klient pro web Biblio drží (kvůli anonymizaci vzorků).
+    pub fn cookie_values(&self) -> Vec<String> {
+        use reqwest::cookie::CookieStore;
+        let Some(header) = BASE.parse().ok().and_then(|u| self.cookies.cookies(&u)) else { return Vec::new() };
+        let header = header.to_str().unwrap_or_default();
+        header.split(';').filter_map(|c| c.split_once('=')).map(|(_, v)| v.trim().to_string()).filter(|v| !v.is_empty()).collect()
     }
 
     /// Přihlášení – ověří, že web uživatele opravdu přihlásil.

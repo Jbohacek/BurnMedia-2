@@ -1,0 +1,58 @@
+# Vzorky stránek Camelotu
+
+Anonymizované HTML stránky Camelotu (noviny a časopisy z Biblio). Podle nich se
+píšou parsery v `src/camelot.rs`. Repozitář je veřejný, proto každý soubor před
+commitem projde ruční kontrolou níže.
+
+## Jak vzorky vzniknou
+
+Spouští je **člověk** na počítači, kde má v Nastavení uložené přihlášení do Biblio:
+
+```
+burnmedia.exe --dump-camelot C:\vzorky "Jan Novák"
+```
+
+Za složkou následuje jméno (nebo jména), které web ukazuje po přihlášení. Bez
+něj se ze stránek maže jen přihlašovací e-mail.
+
+Příkaz uloží do složky:
+
+| Soubor | Stránka |
+|---|---|
+| `01-camelot.html` | veřejný seznam titulů `/camelot` |
+| `02-titul.html` | první titul ze seznamu, `/camelot/<číslo>` |
+| `03-vydani.html` | aktuální vydání, jen má-li vlastní adresu |
+| `04-clanky.html`, `05-rubriky.html`, `06-jina-vydani.html` | záložky, jen jsou-li samostatné adresy |
+| `souhrn.txt` | odpovědi na otázky, zda `/camelot/<číslo>` vede na titul, nebo vydání a které záložky jsou samostatné adresy, a seznam odkazů na EPUB |
+
+Soubory EPUB ani texty článků příkaz nestahuje. Odkazy na EPUB jen vypíše.
+
+Anonymizace nahradí přihlašovací e-mail a zadaná jména textem `ANONYM`, ostatní
+e-maily adresou `anonym@example.invalid`, hodnoty cookies textem `ANONYM`
+a hodnoty parametrů podepsaných adres `sig`, `se`, `sv`, `uid` textem `REDACTED`.
+
+## Kontrola před commitem
+
+Anonymizace je strojová a může něco minout. Než soubory zkopírujete sem, projděte je:
+
+1. **Jméno:** hledejte své jméno, příjmení a přezdívku, i bez diakritiky
+   a v jiném tvaru (např. „Novák“, „Novak“, „Nováková“, „Honza“):
+   `findstr /s /i "novák novak" *.*`
+2. **Podepsané adresy:** `findstr /s /i "sig= se= sv= uid=" *.*`. Každý parametr
+   adresy (za `?` nebo `&`) musí mít hodnotu `REDACTED`. Slova jako `close=` nebo
+   `guid=` hledání najde také, ty nevadí.
+3. **E-maily:** `findstr /s "@ &#64; %40" *.*`. Zůstat smí jen
+   `anonym@example.invalid` a zavináče v CSS (`@media`, `@import`).
+4. **Tokeny:** projděte skrytá pole formulářů (`type="hidden"`) a skripty.
+   Dlouhé náhodné řetězce (tokeny relace, CSRF) nahraďte textem `ANONYM`.
+5. **Texty článků:** záložka Články může obsahovat perexy nebo úryvky. Ty
+   smažte a nechte jen strukturu (názvy, strany, rubriky, odkazy). Obsah novin
+   je chráněný autorským právem.
+
+Co si nejste jistí, raději smažte. Parserům stačí struktura stránky.
+
+## Co sem nepatří
+
+- **Soubory EPUB** ani jiné stažené vydání, ani jejich části.
+- Texty článků.
+- Cookies, hesla, soubory `settings.json` a protokoly aplikace.
