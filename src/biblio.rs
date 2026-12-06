@@ -223,8 +223,13 @@ impl Biblio {
         parse_feed(&xml)
     }
 
+    /// Surové HTML detailu knihy (pro diagnostiku `--test-web`).
+    pub fn detail_html(&self, id: u32) -> Result<String, String> {
+        self.get_text(&format!("{BASE}/biblio/catalog/{id}"))
+    }
+
     pub fn detail(&self, id: u32) -> Result<BookDetail, String> {
-        let html = self.get_text(&format!("{BASE}/biblio/catalog/{id}"))?;
+        let html = self.detail_html(id)?;
         if self.is_logged_in() && html.contains("Uživatel nepřihlášen") {
             // Relace vypršela.
             self.logged_in.store(false, Ordering::SeqCst);

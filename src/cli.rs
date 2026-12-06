@@ -37,6 +37,7 @@ pub fn run() -> Option<i32> {
         "--burn" if args.len() >= 3 => burn(&args[1], &args[2..]),
         "--import" if args.len() >= 2 => import(&args[1..]),
         "--test-web" => test_web(),
+        "--test-tag" if args.len() >= 2 => test_tag(&args[1..]),
         "--dump-camelot" if args.len() >= 2 => dump_camelot(PathBuf::from(&args[1]), &args[2..]),
         "--dump-biblio" if args.len() >= 2 => dump_biblio(PathBuf::from(&args[1]), &args[2..]),
         "--version" | "-v" => {
@@ -50,6 +51,7 @@ pub fn run() -> Option<i32> {
             println!("  --make-iso OUT.iso CESTA...   vytvoří ISO obraz");
             println!("  --burn E: CESTA...            vypálí soubory na disk v mechanice E:");
             println!("  --test-web                    ověří spojení s webem Biblio (hledání, detail, přihlášení, stažení)");
+            println!("  --test-tag ID_KNIHY           zkouška zápisu: přidá knize značku, ověří ji a hned odebere");
             println!("  --import SLOŽKA...            přidá do knihovny již stažené knihy (např. ze staré aplikace)");
             println!("  --dump-biblio SLOŽKA [ID|JMÉNO...]  uloží anonymizované detaily knih a vypíše, jak web zobrazuje a ukládá značky");
             println!("  --dump-camelot SLOŽKA [JMÉNO...]  uloží anonymizované vzorky stránek Camelotu (JMÉNO = jméno, které web ukazuje po přihlášení)");
@@ -304,6 +306,23 @@ Přihlášení přeskočeno – v Nastavení nejsou uložené přihlašovací ú
         }
         Err(e) => check("Detail po přihlášení", false, e),
     }
+    // Značky (jen čtení): ovládání značek musí být na stránce a musí se dát přečíst.
+    match b.detail_html(first.id) {
+        Ok(html) => match (html.contains("biblio.TagControl("), crate::biblio::parse_tag_control(&html)) {
+            (true, Some((assigned, user))) => check(
+                "Značky (čtení)",
+                true,
+                format!("uživatel má definovaných značek {}, této knize přiřazeno {}", user.len(), assigned.len()),
+            ),
+            (true, None) => check(
+                "Značky (čtení)",
+                false,
+                "stránka ovládání značek obsahuje, ale nešlo ho přečíst – web nejspíš změnil tvar volání biblio.TagControl".into(),
+            ),
+            (false, _) => check("Značky (čtení)", false, "stránka po přihlášení neobsahuje ovládání značek (biblio.TagControl)".into()),
+        },
+        Err(e) => check("Značky (čtení)", false, e),
+    }
     println!("
 Protokol: {}", crate::log::log_path().display());
     i32::from(fails > 0)
@@ -449,11 +468,10 @@ fn redact_params(s: &str) -> String {
 /// Co se ze vzorků maže: přihlašovací jméno (i jeho část před @) a jména zadaná na příkazové řádce.
 fn secrets_for(login: &str, names: &[String]) -> Vec<String> {
     let mut v = vec![login.trim().to_string()];
-    if let Some((local, _)) = login.trim().split_once('@') {
-        if local.chars().count() >= 3 {
+    if let Some((local, _)) = login.trim().split_once('@')
+        && local.chars().count() >= 3 {
             v.push(local.to_string());
         }
-    }
     for n in names {
         v.push(n.trim().to_string());
         v.extend(n.split_whitespace().filter(|p| p.chars().count() >= 3).map(String::from));
@@ -831,12 +849,11 @@ fn dump_camelot(dir: PathBuf, names: &[String]) -> i32 {
     let mut tab_pages = Vec::new();
     for (label, file) in CAMELOT_TABS {
         let tab = find_tab(&issue_page.url, &issue_page.html, label);
-        if let Tab::Separate(u) = &tab {
-            if let Some(p) = d.fetch(u) {
+        if let Tab::Separate(u) = &tab
+            && let Some(p) = d.fetch(u) {
                 d.save(file, &p);
                 tab_pages.push((file, p));
             }
-        }
         tabs.push((label, tab));
     }
 
@@ -1065,4 +1082,93 @@ mod tests {
         assert!(same_page("https://biblio.oui.technology/camelot/17", "https://biblio.oui.technology/camelot/17/#a"));
         assert!(!same_page("https://biblio.oui.technology/camelot/17", "https://biblio.oui.technology/camelot/17/2026-12-05"));
     }
+}
+
+/// Zkouška zápisu značky na živém webu. MĚNÍ DATA NA ÚČTU, proto je potřeba zadat ID knihy.
+/// Značku, kterou kniha ještě nemá, přidá, ověří na stránce, VŽDY odebere a ověří původní stav.
+fn test_tag(args: &[String]) -> i32 {
+    use crate::biblio::{parse_tag_control, Biblio, READ_TAG};
+    println!("{}
+", crate::util::version_line());
+    let Some(id) = args.first().and_then(|a| a.parse::<u32>().ok()) else {
+        println!("Použití: burnmedia.exe --test-tag ID_KNIHY");
+        return 2;
+    };
+    let settings = crate::library::Settings::load();
+    if !settings.has_credentials() {
+        println!("CHYBA: v Nastavení nejsou uložené přihlašovací údaje.");
+        return 1;
+    }
+    let b = Biblio::new();
+    if let Err(e) = b.login(&settings.username, &settings.password()) {
+        println!("CHYBA: {e}");
+        return 1;
+    }
+    let read = |b: &Biblio| -> Result<(Vec<u32>, Vec<crate::biblio::Tag>), String> {
+        let html = b.detail_html(id)?;
+        parse_tag_control(&html).ok_or_else(|| "Na stránce nejde přečíst ovládání značek.".to_string())
+    };
+    let (before, user) = match read(&b) {
+        Ok(x) => x,
+        Err(e) => {
+            println!("CHYBA: {e}");
+            return 1;
+        }
+    };
+    println!("Kniha {id}: přiřazeno {} z {} tvých značek.", before.len(), user.len());
+    let free = |t: &&crate::biblio::Tag| !before.contains(&t.id);
+    let Some(tag) = user.iter().filter(free).find(|t| t.name.trim().to_lowercase() == READ_TAG).or_else(|| user.iter().find(free)) else {
+        println!("Tahle kniha už má všechny tvoje značky (nebo žádnou nemáš). Zvol jinou knihu.");
+        return 2;
+    };
+    println!("Zkouška: přidám značku „{}“ a hned ji odeberu.
+", tag.name);
+    crate::log::write(&format!("test-tag: kniha {id}, značka {} ({})", tag.id, tag.name));
+
+    let mut fails = 0;
+    let mut check = |name: &str, ok: bool, info: String| {
+        println!("{} {name}: {info}", if ok { "[OK]  " } else { "[CHYBA]" });
+        crate::log::write(&format!("test-tag {name}: {} {info}", if ok { "OK" } else { "CHYBA" }));
+        if !ok {
+            fails += 1;
+        }
+    };
+
+    match b.set_tag(id, tag.id, true) {
+        Ok(ids) => check("Přidání značky", ids.contains(&tag.id), format!("web vrátil značky knihy: {ids:?}")),
+        Err(e) => check("Přidání značky", false, e),
+    }
+    match read(&b) {
+        Ok((now, _)) => check("Značka je na stránce", now.contains(&tag.id), format!("přiřazeno {}", now.len())),
+        Err(e) => check("Značka je na stránce", false, e),
+    }
+
+    // Odebrání se zkusí vždy (i když předchozí kroky selhaly), aby účet zůstal beze změny.
+    let mut removed = b.set_tag(id, tag.id, false);
+    if removed.is_err() {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        removed = b.set_tag(id, tag.id, false);
+    }
+    match removed {
+        Ok(ids) => check("Odebrání značky", !ids.contains(&tag.id), format!("web vrátil značky knihy: {ids:?}")),
+        Err(e) => check("Odebrání značky", false, e),
+    }
+    let mut restored = false;
+    match read(&b) {
+        Ok((after, _)) => {
+            let (mut a, mut c) = (after.clone(), before.clone());
+            a.sort_unstable();
+            c.sort_unstable();
+            restored = a == c;
+            check("Původní stav obnoven", restored, format!("před zkouškou {} značek, nyní {}", before.len(), after.len()));
+        }
+        Err(e) => check("Původní stav obnoven", false, e),
+    }
+    if !restored {
+        println!("
+POZOR: značka „{}“ u knihy {id} mohla zůstat přiřazená. Odeberte ji ručně: detail knihy → ×.", tag.name);
+    }
+    println!("
+Protokol: {}", crate::log::log_path().display());
+    i32::from(fails > 0)
 }

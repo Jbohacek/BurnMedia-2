@@ -174,6 +174,10 @@ pub struct BurnApp {
     scroll_to: Option<u32>,
     details: HashMap<u32, BookDetail>,
     detail_busy: Option<u32>,
+    /// Podrobnosti knih z knihovny, které se právě načítají na pozadí (pro značky v „Moje knihy“).
+    details_loading: HashSet<u32>,
+    /// Knihy, jejichž podrobnosti se nepodařilo načíst (nezkouší se pořád dokola).
+    details_failed: HashSet<u32>,
     detail_error: Option<String>,
     random_busy: bool,
     search_mode: SearchMode,
@@ -254,6 +258,8 @@ impl BurnApp {
             scroll_to: None,
             details: HashMap::new(),
             detail_busy: None,
+            details_loading: HashSet::new(),
+            details_failed: HashSet::new(),
             detail_error: None,
             random_busy: false,
             search_mode: SearchMode::Catalog,
@@ -335,6 +341,85 @@ impl BurnApp {
         self.login_busy = true;
         let (b, u, p) = (self.biblio.clone(), self.settings.username.clone(), self.settings.password());
         self.spawn_bg(ctx, move || Bg::Login(b.login(&u, &p)));
+    }
+
+    /// Načte podrobnosti knihy na pozadí, aniž by ji vybral v katalogu (značky v „Moje knihy“).
+    /// Naráz se načítají nejvýše 3 knihy; importované knihy (ID mimo web) se přeskakují.
+    fn ensure_detail(&mut self, ctx: &egui::Context, id: u32) {
+        if id >= 3_000_000_000
+            || !self.biblio.is_logged_in()
+            || self.details.contains_key(&id)
+            || self.details_loading.contains(&id)
+            || self.details_failed.contains(&id)
+            || self.details_loading.len() >= 3
+        {
+            return;
+        }
+        self.details_loading.insert(id);
+        let b = self.biblio.clone();
+        self.spawn_bg(ctx, move || Bg::Detail { id, result: b.detail(id) });
+    }
+
+    /// Značky knihy: přiřazené (✕ odebrat) a nabídka dalších k přidání. `compact` = jeden řádek pro karty v „Moje knihy“.
+    fn tags_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, id: u32, d: &BookDetail, compact: bool) {
+        let pal = self.pal;
+        let mut tag_action: Option<(biblio::Tag, bool)> = None;
+        if !compact {
+            ui.label(RichText::new("Značky").font(theme::bold(14.0)));
+        }
+        if !self.biblio.is_logged_in() {
+            if !compact {
+                ui.label(RichText::new("Značky se zobrazují a přidávají po přihlášení (Nastavení).").color(pal.muted));
+            }
+        } else if d.user_tags.is_empty() {
+            if compact {
+                ui.label(RichText::new("Na účtu nemáte žádné značky – vytvoříte je na webu v „Moje značky“.").size(12.5).color(pal.muted));
+            } else {
+                ui.label(RichText::new("Na účtě nemáte žádné značky. Nejdřív je vytvořte v sekci „Moje značky“ na webu Biblio.").color(pal.muted));
+                ui.hyperlink_to("Otevřít Moje značky ↗", format!("{}/biblio/my-tags", biblio::BASE));
+            }
+        } else {
+            let free: Vec<biblio::Tag> = d.user_tags.iter().filter(|t| !d.tags.contains(t)).cloned().collect();
+            let busy = self.tag_busy;
+            let draw_assigned = |ui: &mut egui::Ui, action: &mut Option<(biblio::Tag, bool)>| {
+                for t in &d.tags {
+                    let b = ui.add_enabled(!busy, theme::secondary_button(&format!("{}  ✕", t.name)));
+                    if b.on_hover_text("Odebrat značku").clicked() {
+                        *action = Some((t.clone(), false));
+                    }
+                }
+            };
+            let draw_free = |ui: &mut egui::Ui, action: &mut Option<(biblio::Tag, bool)>| {
+                for t in &free {
+                    let b = ui.add_enabled(!busy, theme::secondary_button(&format!("+ {}", t.name)));
+                    if b.on_hover_text("Přidat značku").clicked() {
+                        *action = Some((t.clone(), true));
+                    }
+                }
+            };
+            if compact {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Značky:").size(13.0).color(pal.muted));
+                    if d.tags.is_empty() {
+                        ui.label(RichText::new("žádné").size(13.0).color(pal.muted));
+                    }
+                    draw_assigned(ui, &mut tag_action);
+                    draw_free(ui, &mut tag_action);
+                });
+            } else {
+                if d.tags.is_empty() {
+                    ui.label(RichText::new("Kniha nemá žádnou značku.").color(pal.muted));
+                }
+                ui.horizontal_wrapped(|ui| draw_assigned(ui, &mut tag_action));
+                if !free.is_empty() {
+                    ui.label(RichText::new("Přidat značku:").color(pal.muted));
+                    ui.horizontal_wrapped(|ui| draw_free(ui, &mut tag_action));
+                }
+            }
+        }
+        if let Some((t, add)) = tag_action {
+            self.change_tag(ctx, id, t, add);
+        }
     }
 
     /// Přiřadí knize značku z účtu (`add`) nebo ji odebere; výsledek přijde jako `Bg::Tag`.
@@ -678,11 +763,14 @@ impl BurnApp {
                     if self.detail_busy == Some(id) {
                         self.detail_busy = None;
                     }
+                    self.details_loading.remove(&id);
                     match result {
                         Ok(d) => {
+                            self.details_failed.remove(&id);
                             self.details.insert(id, d);
                         }
                         Err(e) => {
+                            self.details_failed.insert(id);
                             if self.selected_row == Some(id) {
                                 self.detail_error = Some(e);
                             }
@@ -717,7 +805,10 @@ impl BurnApp {
                     self.login_state = Some(res.is_ok());
                     match res {
                         // Detaily načtené bez přihlášení neobsahují značku „přečteno“ – načteme je znovu.
-                        Ok(()) => self.details.clear(),
+                        Ok(()) => {
+                            self.details.clear();
+                            self.details_failed.clear();
+                        }
                         Err(e) => self.show_toast(e, true),
                     }
                 }
@@ -1353,41 +1444,7 @@ Kliknutím zobrazíte historii změn", crate::util::BUILD_DATE));
                     }
                 });
                 ui.add_space(10.0);
-                let mut tag_action: Option<(biblio::Tag, bool)> = None;
-                ui.label(RichText::new("Značky").font(theme::bold(14.0)));
-                if !self.biblio.is_logged_in() {
-                    ui.label(RichText::new("Značky se zobrazují a přidávají po přihlášení (Nastavení).").color(pal.muted));
-                } else if d.user_tags.is_empty() {
-                    ui.label(RichText::new("Na účtě nemáte žádné značky. Nejdřív je vytvořte v sekci „Moje značky“ na webu Biblio.").color(pal.muted));
-                    ui.hyperlink_to("Otevřít Moje značky ↗", format!("{}/biblio/my-tags", biblio::BASE));
-                } else {
-                    if d.tags.is_empty() {
-                        ui.label(RichText::new("Kniha nemá žádnou značku.").color(pal.muted));
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        for t in &d.tags {
-                            let b = ui.add_enabled(!self.tag_busy, theme::secondary_button(&format!("{}  ✕", t.name)));
-                            if b.on_hover_text("Odebrat značku").clicked() {
-                                tag_action = Some((t.clone(), false));
-                            }
-                        }
-                    });
-                    let free: Vec<&biblio::Tag> = d.user_tags.iter().filter(|t| !d.tags.contains(t)).collect();
-                    if !free.is_empty() {
-                        ui.label(RichText::new("Přidat značku:").color(pal.muted));
-                        ui.horizontal_wrapped(|ui| {
-                            for t in free {
-                                let b = ui.add_enabled(!self.tag_busy, theme::secondary_button(&format!("＋ {}", t.name)));
-                                if b.on_hover_text("Přidat značku").clicked() {
-                                    tag_action = Some((t.clone(), true));
-                                }
-                            }
-                        });
-                    }
-                }
-                if let Some((t, add)) = tag_action {
-                    self.change_tag(&ctx, id, t, add);
-                }
+                self.tags_ui(ui, &ctx, id, &d, false);
                 ui.add_space(10.0);
                 if d.marked_read {
                     theme::notice(ui, pal.warn, "ⓘ  Web uvádí, že tuto knihu už máte přečtenou / půjčenou.");
@@ -1502,6 +1559,7 @@ Kliknutím zobrazíte historii změn", crate::util::BUILD_DATE));
 
     fn library_view(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
+        let ctx = ui.ctx().clone();
         let to_burn = self.library.books.iter().filter(|b| !b.fully_burned()).count();
         let burned = self.library.books.len() - to_burn;
         ui.horizontal(|ui| {
@@ -1576,6 +1634,7 @@ Kliknutím zobrazíte historii změn", crate::util::BUILD_DATE));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for b in &books {
                 let missing = self.library.missing_files(b);
+                self.ensure_detail(&ctx, b.id);
                 Frame::new().fill(pal.panel).stroke(Stroke::new(1.0, pal.border)).corner_radius(10).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -1600,6 +1659,19 @@ Kliknutím zobrazíte historii změn", crate::util::BUILD_DATE));
                                 }
                                 ui.label(RichText::new(format!("{} · staženo {}", human_bytes(b.total_size()), b.downloaded_at)).size(12.5).color(pal.muted));
                             });
+                            // Značky z účtu v Biblio (jen u knih, které mají stránku na webu).
+                            if b.id < 3_000_000_000 && self.biblio.is_logged_in() {
+                                ui.add_space(4.0);
+                                match self.details.get(&b.id).cloned() {
+                                    Some(d) => self.tags_ui(ui, &ctx, b.id, &d, true),
+                                    None if self.details_failed.contains(&b.id) => {
+                                        ui.label(RichText::new("Značky se nepodařilo načíst.").size(12.5).color(pal.muted));
+                                    }
+                                    None => {
+                                        ui.label(RichText::new("Načítám značky…").size(12.5).color(pal.muted));
+                                    }
+                                }
+                            }
                             if missing {
                                 ui.label(RichText::new("⚠  Soubory knihy chybí na disku (byly přesunuty nebo smazány).").color(pal.error));
                             }
