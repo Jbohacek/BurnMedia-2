@@ -304,6 +304,23 @@ Přihlášení přeskočeno – v Nastavení nejsou uložené přihlašovací ú
         }
         Err(e) => check("Detail po přihlášení", false, e),
     }
+    // Značky (jen čtení): ovládání značek musí být na stránce a musí se dát přečíst.
+    match b.detail_html(first.id) {
+        Ok(html) => match (html.contains("biblio.TagControl("), crate::biblio::parse_tag_control(&html)) {
+            (true, Some((assigned, user))) => check(
+                "Značky (čtení)",
+                true,
+                format!("uživatel má definovaných značek {}, této knize přiřazeno {}", user.len(), assigned.len()),
+            ),
+            (true, None) => check(
+                "Značky (čtení)",
+                false,
+                "stránka ovládání značek obsahuje, ale nešlo ho přečíst – web nejspíš změnil tvar volání biblio.TagControl".into(),
+            ),
+            (false, _) => check("Značky (čtení)", false, "stránka po přihlášení neobsahuje ovládání značek (biblio.TagControl)".into()),
+        },
+        Err(e) => check("Značky (čtení)", false, e),
+    }
     println!("
 Protokol: {}", crate::log::log_path().display());
     i32::from(fails > 0)
@@ -449,11 +466,10 @@ fn redact_params(s: &str) -> String {
 /// Co se ze vzorků maže: přihlašovací jméno (i jeho část před @) a jména zadaná na příkazové řádce.
 fn secrets_for(login: &str, names: &[String]) -> Vec<String> {
     let mut v = vec![login.trim().to_string()];
-    if let Some((local, _)) = login.trim().split_once('@') {
-        if local.chars().count() >= 3 {
+    if let Some((local, _)) = login.trim().split_once('@')
+        && local.chars().count() >= 3 {
             v.push(local.to_string());
         }
-    }
     for n in names {
         v.push(n.trim().to_string());
         v.extend(n.split_whitespace().filter(|p| p.chars().count() >= 3).map(String::from));
@@ -831,12 +847,11 @@ fn dump_camelot(dir: PathBuf, names: &[String]) -> i32 {
     let mut tab_pages = Vec::new();
     for (label, file) in CAMELOT_TABS {
         let tab = find_tab(&issue_page.url, &issue_page.html, label);
-        if let Tab::Separate(u) = &tab {
-            if let Some(p) = d.fetch(u) {
+        if let Tab::Separate(u) = &tab
+            && let Some(p) = d.fetch(u) {
                 d.save(file, &p);
                 tab_pages.push((file, p));
             }
-        }
         tabs.push((label, tab));
     }
 
