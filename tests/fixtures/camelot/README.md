@@ -54,6 +54,32 @@ Hledejte v PowerShellu ve složce se vzorky (`findstr` neumí diakritiku v UTF-8
 
 Co si nejste jistí, raději smažte. Parserům stačí struktura stránky.
 
+## Vzorky v této složce (6. 12. 2026)
+
+| Soubor | Stránka |
+|---|---|
+| `01-camelot.html` | seznam `/camelot` (120 odkazů `/camelot/<číslo>`) |
+| `02-titul.html` | `/camelot/71285`, vydání s EPUB odkazy a záložkami Články, Rubriky a Jiná vydání |
+
+Kromě strojové anonymizace z nich bylo ručně vyjmuté celé ovládání přihlášeného
+účtu v záhlaví (`<span class="login-control">`: jméno, profil, odhlášení). Zůstal
+jen prázdný prvek s poznámkou, aby nebylo poznat, jaký účet vzorky stáhl.
+`souhrn.txt` sem nepatří, jeho odpověď na otázku 1 byla chybná (viz níže).
+
+## Co vzorky ukázaly
+
+- **`/camelot/<číslo>` je adresa jednoho vydání, ne titulu.** Záložka Jiná vydání
+  odkazuje na starší vydání téhož titulu jako `/camelot/69772?set_binding_id=articles`,
+  `/camelot/70886?set_binding_id=articles` atd., tedy na jiná čísla. Seznam `/camelot`
+  odkazuje u každého titulu na jeho nejnovější vydání. Titul nemá vlastní stálou
+  adresu, nejblíž je hledání v seznamu `/camelot?form_name=Newspapers&search=<číslo>`.
+- **Záložky Články, Rubriky a Jiná vydání jsou součást jedné stránky**
+  (`#binding-articles`, `#binding-sections`, `#binding-issues`), ne samostatné adresy.
+- Tabulka Články má sloupce Název, Strana a Rubrika (`data-pytis-row-key` = číslo
+  článku, odkaz `/camelot/<vydání>/articles/<článek>`).
+- EPUB: `/camelot/<vydání>?action=download_full` (Celé vydání) a
+  `?action=download_digest` (Svodka), bez podepsaných parametrů.
+
 ## Co sem nepatří
 
 - **Soubory EPUB** ani jiné stažené vydání, ani jejich části.
