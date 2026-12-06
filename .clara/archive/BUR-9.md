@@ -6,14 +6,14 @@ status: todo
 priority: p2
 points: 2
 assignee: agent:claude
-labels: [camelot]
+labels: [camelot, wontfix]
 epic: BUR-1
 depends_on: [BUR-6, BUR-7]
 rank: i01t
 model: sonnet
 effort: medium
 created: 2026-12-05T23:28:59Z
-updated: 2026-12-05T23:46:43Z
+updated: 2026-12-06T00:34:48Z
 ---
 
 Zavěrečný úkol epiku: verze, changelog a návod. Jen tady se mění verze, aby se paralelní větve nepraly.

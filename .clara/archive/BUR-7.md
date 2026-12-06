@@ -6,12 +6,12 @@ status: todo
 priority: p3
 points: 2
 assignee: agent:antigravity
-labels: [camelot]
+labels: [camelot, wontfix]
 epic: BUR-1
 depends_on: [BUR-3, BUR-4]
 rank: i01d
 created: 2026-12-05T23:28:59Z
-updated: 2026-12-05T23:28:59Z
+updated: 2026-12-06T00:34:47Z
 ---
 
 Rozšíření diagnostického příkazu o kontrolu Camelotu, aby šlo po další změně webu rychle poznat, co se rozbilo.

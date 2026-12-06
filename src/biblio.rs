@@ -71,7 +71,23 @@ pub struct BookDetail {
     pub links_guessed: bool,
     /// Web knihu označuje jako už přečtenou / půjčenou.
     pub marked_read: bool,
+    /// Značky přiřazené této knize na účtě přihlášeného uživatele.
+    #[serde(default)]
+    pub tags: Vec<Tag>,
+    /// Všechny značky, které uživatel na účtě má (z nich si vybírá).
+    #[serde(default)]
+    pub user_tags: Vec<Tag>,
 }
+
+/// Značka uživatele v Biblio („Moje značky“).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Tag {
+    pub id: u32,
+    pub name: String,
+}
+
+/// Značka, kterou web používá pro „už přečteno“.
+pub const READ_TAG: &str = "přečteno";
 
 impl BookDetail {
     pub fn url(&self) -> String {
@@ -218,6 +234,27 @@ impl Biblio {
             return Err("Kniha nebyla na webu nalezena.".into());
         }
         Ok(d)
+    }
+
+    /// Přiřadí knize značku (`add = true`) nebo ji odebere. Vrací ID všech značek knihy po změně.
+    pub fn set_tag(&self, book_id: u32, tag_id: u32, add: bool) -> Result<Vec<u32>, String> {
+        if !self.is_logged_in() {
+            return Err("Značky jde měnit jen po přihlášení – zadejte údaje v Nastavení.".into());
+        }
+        let form = tag_form(if add { "add_tag" } else { "remove_tag" }, tag_id);
+        let resp = self
+            .client
+            .post(format!("{BASE}/biblio/catalog/{book_id}"))
+            .header("X-Requested-With", "XMLHttpRequest")
+            .form(&form)
+            .timeout(Duration::from_secs(60))
+            .send()
+            .map_err(|e| format!("Nelze se připojit k webu Biblio: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Web Biblio vrátil chybu {}", resp.status()));
+        }
+        let body = resp.text().map_err(|e| format!("Chyba při čtení odpovědi: {e}"))?;
+        parse_tag_response(&body)
     }
 
     /// Ověří odkaz ke stažení (stáhne jen 1 bajt). Vrací popis odpovědi.
@@ -522,11 +559,69 @@ pub fn parse_detail(id: u32, html: &str) -> BookDetail {
         }
     }
 
-    // Původní heuristika: značka „[n]“ v štítcích = kniha už byla půjčena/přečtena.
+    if let Some((assigned, user)) = parse_tag_control(html) {
+        d.tags = user.iter().filter(|t| assigned.contains(&t.id)).cloned().collect();
+        d.user_tags = user;
+    }
+    // Přečteno = přiřazená značka „přečteno“; pro starší podobu webu zůstává i původní heuristika
+    // (značka „[n]“ v štítcích).
     let tags = root.select(&sel(".tags")).next().map(text_of);
     let scope = tags.as_deref().unwrap_or(html);
-    d.marked_read = has_bracket_number(scope);
+    d.marked_read = d.tags.iter().any(|t| t.name.trim().to_lowercase() == READ_TAG) || has_bracket_number(scope);
     d
+}
+
+/// Z volání `new biblio.TagControl(id, katalog, tagged, [přiřazená ID], [[ID, "název"]…])`
+/// v HTML vybere ID přiřazených značek a všechny značky uživatele.
+pub fn parse_tag_control(html: &str) -> Option<(Vec<u32>, Vec<Tag>)> {
+    const CALL: &str = "biblio.TagControl(";
+    let start = html.find(CALL)? + CALL.len();
+    let rest = &html[start..];
+    // Argumenty končí první závorkou „)“ mimo řetězec.
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut end = None;
+    for (i, c) in rest.char_indices() {
+        if in_str {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_str = false,
+                _ => {}
+            }
+        } else if c == '"' {
+            in_str = true;
+        } else if c == ')' {
+            end = Some(i);
+            break;
+        }
+    }
+    let args: Vec<serde_json::Value> = serde_json::from_str(&format!("[{}]", &rest[..end?])).ok()?;
+    let assigned = args.get(3)?.as_array()?.iter().filter_map(|v| v.as_u64()).map(|v| v as u32).collect();
+    let user = args
+        .get(4)?
+        .as_array()?
+        .iter()
+        .filter_map(|v| {
+            let p = v.as_array()?;
+            Some(Tag { id: p.first()?.as_u64()? as u32, name: p.get(1)?.as_str()?.to_string() })
+        })
+        .collect();
+    Some((assigned, user))
+}
+
+/// Pole formuláře pro přiřazení / odebrání značky (`action` = „add_tag“ nebo „remove_tag“).
+pub fn tag_form(action: &str, tag_id: u32) -> [(&'static str, String); 2] {
+    [("action", action.to_string()), ("tag_id", tag_id.to_string())]
+}
+
+/// Odpověď webu na přiřazení / odebrání: `{"result":"ok","tags":[ID…]}` → ID značek knihy.
+pub fn parse_tag_response(body: &str) -> Result<Vec<u32>, String> {
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| "Web Biblio vrátil nečekanou odpověď (nejste odhlášeni?).".to_string())?;
+    if v["result"] != "ok" {
+        return Err("Web Biblio značku nepřijal.".into());
+    }
+    Ok(v["tags"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).map(|x| x as u32).collect()).unwrap_or_default())
 }
 
 /// Číslo CD z názvu souboru („…-CD2.zip“ → 2).
@@ -713,6 +808,40 @@ mod tests {
         );
         assert!(d.links_guessed);
         assert!(!d.marked_read);
+    }
+
+    #[test]
+    fn tag_control_from_fixture() {
+        let html = include_str!("../tests/fixtures/biblio/01-detail-znacky.html");
+        let d = parse_detail(5, html);
+        assert_eq!(d.user_tags.len(), 2);
+        assert_eq!(d.user_tags[1].name, "oblíbené \"A\"");
+        assert_eq!(d.tags, vec![Tag { id: 46, name: "přečteno".into() }]);
+        assert!(d.marked_read);
+    }
+
+    #[test]
+    fn tag_control_none_and_unassigned() {
+        let d = parse_detail(1, "<h1 id=\"main-heading\">X</h1>");
+        assert!(d.tags.is_empty() && d.user_tags.is_empty() && !d.marked_read);
+        let html = r#"<script>new biblio.TagControl("a", "/biblio/catalog", "/biblio/tagged-catalog", [], [[46, "přečteno"], [47, "b)c"]])</script>"#;
+        let (assigned, user) = parse_tag_control(html).unwrap();
+        assert!(assigned.is_empty());
+        assert_eq!(user[1], Tag { id: 47, name: "b)c".into() });
+        assert!(!parse_detail(1, html).marked_read);
+        // Bez definovaných značek.
+        let (a, u) = parse_tag_control(r#"new biblio.TagControl("a", "/c", "/t", [], [])"#).unwrap();
+        assert!(a.is_empty() && u.is_empty());
+    }
+
+    #[test]
+    fn tag_form_and_response() {
+        let f = tag_form("add_tag", 46);
+        assert_eq!(f[0], ("action", "add_tag".to_string()));
+        assert_eq!(f[1], ("tag_id", "46".to_string()));
+        assert_eq!(parse_tag_response(r#"{"result":"ok","tags":[46,47]}"#), Ok(vec![46, 47]));
+        assert!(parse_tag_response(r#"{"result":"error","tags":[]}"#).is_err());
+        assert!(parse_tag_response("<html>Přihlášení</html>").is_err());
     }
 
     #[test]

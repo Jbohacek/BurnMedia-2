@@ -2,16 +2,17 @@
 id: BUR-3
 title: Parsery Camelotu nad vzorky stránek
 type: story
-status: todo
+status: in_progress
 priority: p1
 points: 3
 assignee: agent:antigravity
-labels: [camelot]
+labels: [camelot, wontfix]
 epic: BUR-1
 depends_on: [BUR-2]
 rank: i00h
 created: 2026-12-05T23:28:49Z
-updated: 2026-12-05T23:28:49Z
+updated: 2026-12-06T00:34:45Z
+started: 2026-12-06T00:20:02Z
 ---
 
 Čisté funkce, které z HTML Camelotu vytáhnou tituly, vydání, články, rubriky a jiná vydání. Žádná síť, žádné UI. Vstupem jsou vzorky v `tests/fixtures/camelot/` (výstup úkolu BUR-2, zkontrolovaný člověkem). Veřejný seznam /camelot je k dispozici hned.

@@ -3,6 +3,7 @@
 //!   burnmedia.exe --diag                         vypíše mechaniky a vložená média
 //!   burnmedia.exe --make-iso OUT.iso CESTA...    vytvoří ISO z daných souborů/složek
 //!   burnmedia.exe --burn ZAŘÍZENÍ CESTA...       vypálí data (ZAŘÍZENÍ = písmeno, např. E:)
+//!   burnmedia.exe --dump-biblio SLOŽKA [ID|JMÉNO...] uloží detaily knih a popíše práci se značkami
 //!   burnmedia.exe --dump-camelot SLOŽKA [JMÉNO...] uloží anonymizované vzorky stránek Camelotu
 
 use std::path::PathBuf;
@@ -37,6 +38,7 @@ pub fn run() -> Option<i32> {
         "--import" if args.len() >= 2 => import(&args[1..]),
         "--test-web" => test_web(),
         "--dump-camelot" if args.len() >= 2 => dump_camelot(PathBuf::from(&args[1]), &args[2..]),
+        "--dump-biblio" if args.len() >= 2 => dump_biblio(PathBuf::from(&args[1]), &args[2..]),
         "--version" | "-v" => {
             println!("{}", crate::util::version_line());
             0
@@ -49,6 +51,7 @@ pub fn run() -> Option<i32> {
             println!("  --burn E: CESTA...            vypálí soubory na disk v mechanice E:");
             println!("  --test-web                    ověří spojení s webem Biblio (hledání, detail, přihlášení, stažení)");
             println!("  --import SLOŽKA...            přidá do knihovny již stažené knihy (např. ze staré aplikace)");
+            println!("  --dump-biblio SLOŽKA [ID|JMÉNO...]  uloží anonymizované detaily knih a vypíše, jak web zobrazuje a ukládá značky");
             println!("  --dump-camelot SLOŽKA [JMÉNO...]  uloží anonymizované vzorky stránek Camelotu (JMÉNO = jméno, které web ukazuje po přihlášení)");
             2
         }
@@ -693,6 +696,96 @@ impl Dumper {
     }
 }
 
+/// Popis formulářů a prvků kolem značek na stránce (pro --dump-biblio).
+/// Vrací řádky souhrnu; nic z toho není tajné, ale prochází se anonymizací.
+fn tag_report(html: &str) -> Vec<String> {
+    let doc = scraper::Html::parse_document(html);
+    let mut out = Vec::new();
+    let one_line = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let tags = scraper::Selector::parse(".tags").unwrap();
+    for e in doc.select(&tags) {
+        out.push(format!("  .tags: {}", one_line(e.html())));
+    }
+    let forms = scraper::Selector::parse("form").unwrap();
+    let inputs = scraper::Selector::parse("input, select, textarea, button").unwrap();
+    for f in doc.select(&forms) {
+        let form_html = f.html().to_lowercase();
+        if !(form_html.contains("tag") || form_html.contains("znač") || form_html.contains("znac")) {
+            continue;
+        }
+        let v = f.value();
+        out.push(format!("  FORMULÁŘ method={} action={}", v.attr("method").unwrap_or("get"), v.attr("action").unwrap_or("")));
+        for i in f.select(&inputs) {
+            let a = i.value();
+            let type_ = a.attr("type").unwrap_or("");
+            // Hodnoty skrytých polí (tokeny) se neukazují, jen jejich názvy.
+            let val = if type_ == "hidden" { "…" } else { a.attr("value").unwrap_or("") };
+            out.push(format!("    <{} name={} type={} value={}>", a.name(), a.attr("name").unwrap_or(""), type_, val));
+        }
+    }
+    let any = scraper::Selector::parse("a[href], [class], [id]").unwrap();
+    for e in doc.select(&any).take(5000) {
+        let v = e.value();
+        let key = format!("{} {} {}", v.attr("class").unwrap_or(""), v.attr("id").unwrap_or(""), v.attr("href").unwrap_or("")).to_lowercase();
+        if key.contains("tag") && v.name() != "form" && !v.classes().any(|c| c == "tags") {
+            out.push(format!("  prvek <{} class={:?} id={:?} href={:?}>: {}", v.name(), v.attr("class"), v.attr("id"), v.attr("href"), one_line(e.text().collect::<String>())));
+        }
+    }
+    out
+}
+
+fn dump_biblio(dir: PathBuf, rest: &[String]) -> i32 {
+    println!("{}
+", crate::util::version_line());
+    crate::log::write("=== dump-biblio ===");
+    let settings = crate::library::Settings::load();
+    if !settings.has_credentials() {
+        println!("CHYBA: v Nastavení nejsou uložené přihlašovací údaje.");
+        return 1;
+    }
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        println!("CHYBA: složku {} nelze vytvořit: {e}", dir.display());
+        return 1;
+    }
+    let biblio = crate::biblio::Biblio::new();
+    if let Err(e) = biblio.login(&settings.username, &settings.password()) {
+        println!("CHYBA: {e}");
+        return 1;
+    }
+    let (ids, names): (Vec<&String>, Vec<&String>) = rest.iter().partition(|a| a.parse::<u32>().is_ok());
+    let names: Vec<String> = names.into_iter().cloned().collect();
+    let mut ids: Vec<u32> = ids.iter().filter_map(|a| a.parse().ok()).collect();
+    let secrets = secrets_for(&settings.username, &names);
+    let mut d = Dumper { biblio, dir, secrets, report: Vec::new() };
+    if names.is_empty() {
+        d.say("Pozor: nezadali jste JMÉNO, které web ukazuje po přihlášení. Maže se jen přihlašovací e-mail.");
+    }
+    if ids.is_empty() {
+        match d.biblio.feed() {
+            Ok(rows) => ids = rows.iter().take(2).map(|r| r.id).collect(),
+            Err(e) => {
+                d.say(&format!("CHYBA: nelze vybrat knihu z RSS ({e}); zadejte ID knihy jako argument."));
+                return d.finish(1);
+            }
+        }
+    }
+    d.say("Tip: pro zajímavý vzorek zadejte ID knihy, která už nějakou značku (např. Přečteno) má.");
+    for id in ids {
+        let url = format!("{}/biblio/catalog/{id}", crate::biblio::BASE);
+        let Some(page) = d.fetch(&url) else { continue };
+        d.save(&format!("kniha-{id}.html"), &page);
+        d.say(&format!("=== Značky na knize {id} ==="));
+        let lines = tag_report(&page.html);
+        if lines.is_empty() {
+            d.say("  nic, co by připomínalo značky (třída .tags, formulář nebo prvek s „tag“ ve jménu)");
+        }
+        for l in lines {
+            d.say(&l);
+        }
+    }
+    d.finish(0)
+}
+
 fn dump_camelot(dir: PathBuf, names: &[String]) -> i32 {
     println!("{}\n", crate::util::version_line());
     crate::log::write("=== dump-camelot ===");
@@ -812,6 +905,20 @@ fn dump_camelot(dir: PathBuf, names: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_report_finds_tags_and_form_without_hidden_values() {
+        let html = r#"<div class="tags">Přečteno [ 2 ]</div>
+        <form method="post" action="/biblio/catalog/1/tag"><input type="hidden" name="csrf" value="TAJNE"><input type="text" name="tag"><button name="add">Přidat značku</button></form>
+        <form action="/x"><input name="q"></form>"#;
+        let r = tag_report(html).join("
+");
+        assert!(r.contains("Přečteno [ 2 ]"));
+        assert!(r.contains("method=post action=/biblio/catalog/1/tag"));
+        assert!(r.contains("name=csrf type=hidden value=…"));
+        assert!(!r.contains("TAJNE"));
+        assert!(!r.contains("action=/x"));
+    }
 
     #[test]
     fn anonymize_removes_user_data() {

@@ -2,18 +2,19 @@
 id: BUR-4
 title: "Síť: stažení stránek Camelotu a souboru EPUB"
 type: story
-status: todo
+status: in_progress
 priority: p2
 points: 3
-assignee: agent:claude
-labels: [camelot]
+assignee: agent:antigravity
+labels: [camelot, wontfix]
 epic: BUR-1
 depends_on: [BUR-2]
 rank: i00p
 model: sonnet
 effort: medium
 created: 2026-12-05T23:28:49Z
-updated: 2026-12-05T23:46:42Z
+updated: 2026-12-06T00:34:46Z
+started: 2026-12-06T00:23:52Z
 ---
 
 Funkce pro komunikaci s Camelotem, bez parsování a bez obrazovky. Využij stávající `download()` pro audioknihy a jeho znovupřihlášení při HTTP 401.
