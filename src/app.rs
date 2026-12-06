@@ -1377,7 +1377,7 @@ Kliknutím zobrazíte historii změn", crate::util::BUILD_DATE));
                         ui.label(RichText::new("Přidat značku:").color(pal.muted));
                         ui.horizontal_wrapped(|ui| {
                             for t in free {
-                                let b = ui.add_enabled(!self.tag_busy, theme::secondary_button(&format!("＋ {}", t.name)));
+                                let b = ui.add_enabled(!self.tag_busy, theme::secondary_button(&format!("+ {}", t.name)));
                                 if b.on_hover_text("Přidat značku").clicked() {
                                     tag_action = Some((t.clone(), true));
                                 }
