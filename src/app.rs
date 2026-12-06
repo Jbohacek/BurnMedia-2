@@ -50,6 +50,8 @@ enum Bg {
     Random(Result<BookDetail, String>),
     Feed(Result<Vec<BookRow>, String>),
     Login(Result<(), String>),
+    /// Výsledek přiřazení / odebrání značky: ID značek knihy po změně.
+    Tag { id: u32, add: bool, name: String, result: Result<Vec<u32>, String> },
     Info(String, bool),
 }
 
@@ -155,6 +157,7 @@ pub struct BurnApp {
     downloader: Downloader,
     login_state: Option<bool>,
     login_busy: bool,
+    tag_busy: bool,
     bg_tx: Sender<Bg>,
     bg_rx: Receiver<Bg>,
 
@@ -236,6 +239,7 @@ impl BurnApp {
             downloader,
             login_state: None,
             login_busy: false,
+            tag_busy: false,
             bg_tx,
             bg_rx,
             query: String::new(),
@@ -331,6 +335,19 @@ impl BurnApp {
         self.login_busy = true;
         let (b, u, p) = (self.biblio.clone(), self.settings.username.clone(), self.settings.password());
         self.spawn_bg(ctx, move || Bg::Login(b.login(&u, &p)));
+    }
+
+    /// Přiřadí knize značku z účtu (`add`) nebo ji odebere; výsledek přijde jako `Bg::Tag`.
+    fn change_tag(&mut self, ctx: &egui::Context, book: u32, tag: biblio::Tag, add: bool) {
+        if self.tag_busy {
+            return;
+        }
+        self.tag_busy = true;
+        let b = self.biblio.clone();
+        self.spawn_bg(ctx, move || {
+            let result = b.set_tag(book, tag.id, add);
+            Bg::Tag { id: book, add, name: tag.name, result }
+        });
     }
 
     fn search(&mut self, ctx: &egui::Context, append: bool) {
@@ -701,6 +718,20 @@ impl BurnApp {
                     match res {
                         // Detaily načtené bez přihlášení neobsahují značku „přečteno“ – načteme je znovu.
                         Ok(()) => self.details.clear(),
+                        Err(e) => self.show_toast(e, true),
+                    }
+                }
+                Bg::Tag { id, add, name, result } => {
+                    self.tag_busy = false;
+                    match result {
+                        Ok(ids) => {
+                            if let Some(d) = self.details.get_mut(&id) {
+                                d.tags = d.user_tags.iter().filter(|t| ids.contains(&t.id)).cloned().collect();
+                                d.marked_read = d.tags.iter().any(|t| t.name.trim().to_lowercase() == biblio::READ_TAG);
+                            }
+                            let msg = if add { format!("Značka „{name}“ přidána.") } else { format!("Značka „{name}“ odebrána.") };
+                            self.show_toast(msg, false);
+                        }
                         Err(e) => self.show_toast(e, true),
                     }
                 }
@@ -1321,6 +1352,42 @@ Kliknutím zobrazíte historii změn", crate::util::BUILD_DATE));
                         }
                     }
                 });
+                ui.add_space(10.0);
+                let mut tag_action: Option<(biblio::Tag, bool)> = None;
+                ui.label(RichText::new("Značky").font(theme::bold(14.0)));
+                if !self.biblio.is_logged_in() {
+                    ui.label(RichText::new("Značky se zobrazují a přidávají po přihlášení (Nastavení).").color(pal.muted));
+                } else if d.user_tags.is_empty() {
+                    ui.label(RichText::new("Na účtě nemáte žádné značky. Nejdřív je vytvořte v sekci „Moje značky“ na webu Biblio.").color(pal.muted));
+                    ui.hyperlink_to("Otevřít Moje značky ↗", format!("{}/biblio/my-tags", biblio::BASE));
+                } else {
+                    if d.tags.is_empty() {
+                        ui.label(RichText::new("Kniha nemá žádnou značku.").color(pal.muted));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for t in &d.tags {
+                            let b = ui.add_enabled(!self.tag_busy, theme::secondary_button(&format!("{}  ✕", t.name)));
+                            if b.on_hover_text("Odebrat značku").clicked() {
+                                tag_action = Some((t.clone(), false));
+                            }
+                        }
+                    });
+                    let free: Vec<&biblio::Tag> = d.user_tags.iter().filter(|t| !d.tags.contains(t)).collect();
+                    if !free.is_empty() {
+                        ui.label(RichText::new("Přidat značku:").color(pal.muted));
+                        ui.horizontal_wrapped(|ui| {
+                            for t in free {
+                                let b = ui.add_enabled(!self.tag_busy, theme::secondary_button(&format!("＋ {}", t.name)));
+                                if b.on_hover_text("Přidat značku").clicked() {
+                                    tag_action = Some((t.clone(), true));
+                                }
+                            }
+                        });
+                    }
+                }
+                if let Some((t, add)) = tag_action {
+                    self.change_tag(&ctx, id, t, add);
+                }
                 ui.add_space(10.0);
                 if d.marked_read {
                     theme::notice(ui, pal.warn, "ⓘ  Web uvádí, že tuto knihu už máte přečtenou / půjčenou.");
