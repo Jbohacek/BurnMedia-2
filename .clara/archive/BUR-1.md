@@ -2,12 +2,13 @@
 id: BUR-1
 title: "Camelot – noviny a časopisy z Biblio"
 type: epic
-status: todo
+status: done
 priority: p2
-labels: [camelot]
+labels: [camelot, wontfix]
 rank: i001
 created: 2026-12-05T23:27:39Z
-updated: 2026-12-05T23:29:16Z
+updated: 2026-12-06T00:34:49Z
+completed: 2026-12-06T00:34:48Z
 ---
 
 Biblio kromě audioknih nabízí pod názvem **Camelot** noviny a časopisy (Deník N, Computer, Blesk, Respekt, Reflex a dalších zhruba 40 titulů). Každý titul má vydání, ta se dělí na rubriky a články a jdou stáhnout jako EPUB („Celé vydání“ a „Svodka“). Tento epik přidá Camelot do aplikace, aby ho šlo procházet a stahovat stejně pohodlně jako audioknihy.

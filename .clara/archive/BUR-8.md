@@ -5,11 +5,11 @@ type: spike
 status: backlog
 priority: p3
 points: 3
-labels: [camelot]
+labels: [camelot, wontfix]
 epic: BUR-1
 rank: i01l
 created: 2026-12-05T23:28:59Z
-updated: 2026-12-05T23:28:59Z
+updated: 2026-12-06T00:34:48Z
 ---
 
 EPUB je text a aplikace je určená pro poslech z CD. Než se programuje cokoli dalšího, je třeba vědět, jestli a jak noviny převést na zvuk. **Nic se neprogramuje**, výstupem je písemné doporučení.

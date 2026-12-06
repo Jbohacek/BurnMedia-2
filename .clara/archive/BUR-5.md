@@ -6,14 +6,14 @@ status: todo
 priority: p2
 points: 3
 assignee: agent:claude
-labels: [camelot]
+labels: [camelot, wontfix]
 epic: BUR-1
 depends_on: [BUR-2]
 rank: i00x
 model: sonnet
 effort: medium
 created: 2026-12-05T23:28:50Z
-updated: 2026-12-05T23:46:42Z
+updated: 2026-12-06T00:34:46Z
 ---
 
 Do knihovny přibude evidence stažených vydání novin a časopisů vedle knih. Starý `library.json` se musí načíst beze změny.
