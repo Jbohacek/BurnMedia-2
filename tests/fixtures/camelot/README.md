@@ -64,7 +64,10 @@ Co si nejste jistí, raději smažte. Parserům stačí struktura stránky.
 Kromě strojové anonymizace z nich bylo ručně vyjmuté celé ovládání přihlášeného
 účtu v záhlaví (`<span class="login-control">`: jméno, profil, odhlášení). Zůstal
 jen prázdný prvek s poznámkou, aby nebylo poznat, jaký účet vzorky stáhl.
-`souhrn.txt` sem nepatří, jeho odpověď na otázku 1 byla chybná (viz níže).
+`souhrn.txt` sem nepatří, jeho odpověď na otázku 1 byla chybná (viz níže). Příkaz
+je už opravený: když záložka Jiná vydání odkazuje na jiná čísla `/camelot/<číslo>`,
+ohlásí, že číslo patří vydání. Test `real_sample_answers_both_questions` to ověřuje
+na `02-titul.html`.
 
 ## Co vzorky ukázaly
 

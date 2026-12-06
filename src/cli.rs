@@ -548,8 +548,29 @@ fn find_issue_link(title_url: &str, html: &str) -> Option<String> {
         .map(|(_, u)| u)
 }
 
+/// HTML prvku s daným `id` (obsah záložky na téže stránce, např. `binding-issues`).
+fn element_html(html: &str, id: &str) -> Option<String> {
+    let doc = scraper::Html::parse_document(html);
+    let with_id = scraper::Selector::parse("[id]").unwrap();
+    doc.select(&with_id).find(|e| e.value().id() == Some(id)).map(|e| e.html())
+}
+
+/// Odkazy `/camelot/<číslo>` s jiným číslem, než má stránka `own_url` (odkazy se řeší vůči `base_url`).
+fn other_issue_links(base_url: &str, html: &str, own_url: &str) -> Vec<String> {
+    let own = reqwest::Url::parse(own_url).ok().map(|u| u.path().trim_end_matches('/').to_string());
+    let mut v: Vec<String> = page_links(base_url, html)
+        .into_iter()
+        .filter_map(|(_, u, _)| u)
+        .filter(|u| is_title_path(u) && Some(u.path().trim_end_matches('/').to_string()) != own)
+        .map(String::from)
+        .collect();
+    v.dedup();
+    v
+}
+
 /// Odpověď na otázku 1: vede `/camelot/<číslo>` na stálý titul, nebo na nejnovější vydání?
-fn title_verdict(requested: &str, final_url: &str, status: u16, issue_url: Option<&str>) -> String {
+/// `other_issues` jsou odkazy ze záložky Jiná vydání na jiná čísla `/camelot/<číslo>`.
+fn title_verdict(requested: &str, final_url: &str, status: u16, issue_url: Option<&str>, other_issues: &[String]) -> String {
     if !(200..300).contains(&status) {
         return format!("NELZE URČIT – titul vrátil HTTP {status} ({final_url}). Platí přihlášení i pro Camelot?");
     }
@@ -560,6 +581,13 @@ fn title_verdict(requested: &str, final_url: &str, status: u16, issue_url: Optio
         } else {
             format!("NELZE URČIT – přesměrováno mimo titul na {final_url} (přihlašovací nebo chybová stránka?).")
         };
+    }
+    if let Some(first) = other_issues.first() {
+        return format!(
+            "/camelot/<číslo> je adresa JEDNOHO VYDÁNÍ, ne titulu: Jiná vydání vedou na jiná čísla \
+             ({first} a dalších {}). Seznam /camelot tedy odkazuje na nejnovější vydání titulů.",
+            other_issues.len() - 1
+        );
     }
     match issue_url {
         Some(u) => format!("/camelot/<číslo> je STÁLÁ stránka titulu; aktuální vydání má vlastní adresu {u}."),
@@ -723,9 +751,22 @@ fn dump_camelot(dir: PathBuf, names: &[String]) -> i32 {
     d.say("=== Souhrn ===");
     d.say(&format!("Titul: požadováno {title_url}"));
     d.say(&format!("       skončilo na {} (HTTP {})", title.url, title.status));
-    let verdict = title_verdict(&title_url, &title.url, title.status, issue_url.as_deref());
+    let other_issues = match tabs.iter().find(|(l, _)| *l == "Jiná vydání").map(|(_, t)| t) {
+        Some(Tab::SamePage(h)) => h
+            .strip_prefix('#')
+            .and_then(|id| element_html(&issue_page.html, id))
+            .map(|part| other_issue_links(&issue_page.url, &part, &issue_page.url))
+            .unwrap_or_default(),
+        Some(Tab::Separate(_)) => tab_pages
+            .iter()
+            .find(|(f, _)| *f == "06-jina-vydani.html")
+            .map(|(_, p)| other_issue_links(&p.url, &p.html, &issue_page.url))
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let verdict = title_verdict(&title_url, &title.url, title.status, issue_url.as_deref(), &other_issues);
     d.say(&format!("Otázka 1: {verdict}"));
-    if title_ok && issue_url.is_none() {
+    if title_ok && issue_url.is_none() && other_issues.is_empty() {
         let other = title_subpage_links(&title.url, &title.html);
         if !other.is_empty() {
             d.say("  Odkazy pod adresou titulu, které nevypadají jako vydání (nestaženo):");
@@ -873,12 +914,43 @@ mod tests {
     #[test]
     fn verdict_for_title_address() {
         let t = "https://biblio.oui.technology/camelot/17";
-        assert!(title_verdict(t, t, 401, None).starts_with("NELZE URČIT"));
-        assert!(title_verdict(t, "https://biblio.oui.technology/biblio/login", 200, None).starts_with("NELZE URČIT"));
-        assert!(title_verdict(t, "https://biblio.oui.technology/camelot/170", 200, None).starts_with("NELZE URČIT"));
-        assert!(title_verdict(t, &format!("{t}/2026-12-05"), 200, None).contains("nejnovější vydání"));
-        assert!(title_verdict(t, &format!("{t}/"), 200, Some("x")).contains("STÁLÁ"));
-        assert!(title_verdict(t, t, 200, None).contains("stálá adresa titulu"));
+        assert!(title_verdict(t, t, 401, None, &[]).starts_with("NELZE URČIT"));
+        assert!(title_verdict(t, "https://biblio.oui.technology/biblio/login", 200, None, &[]).starts_with("NELZE URČIT"));
+        assert!(title_verdict(t, "https://biblio.oui.technology/camelot/170", 200, None, &[]).starts_with("NELZE URČIT"));
+        assert!(title_verdict(t, &format!("{t}/2026-12-05"), 200, None, &[]).contains("nejnovější vydání"));
+        assert!(title_verdict(t, &format!("{t}/"), 200, Some("x"), &[]).contains("STÁLÁ"));
+        assert!(title_verdict(t, t, 200, None, &[]).contains("stálá adresa titulu"));
+        let others = vec!["https://biblio.oui.technology/camelot/16".to_string()];
+        assert!(title_verdict(t, t, 200, Some("x"), &others).contains("JEDNOHO VYDÁNÍ"));
+        assert!(title_verdict(t, t, 401, None, &others).starts_with("NELZE URČIT"));
+    }
+
+    #[test]
+    fn other_issues_only_from_issues_tab() {
+        let t = "https://biblio.oui.technology/camelot/17";
+        let html = r#"<a href="/camelot/18">Jiný titul v menu</a>
+<div id="binding-issues"><a href="/camelot/17">toto vydání</a><a href="/camelot/16?set_binding_id=articles">28. 11. 2026</a></div>"#;
+        let part = element_html(html, "binding-issues").unwrap();
+        assert_eq!(other_issue_links(t, &part, t), vec!["https://biblio.oui.technology/camelot/16?set_binding_id=articles".to_string()]);
+        assert_eq!(element_html(html, "binding-articles"), None);
+    }
+
+    /// Skutečný vzorek z --dump-camelot (tests/fixtures/camelot/02-titul.html).
+    #[test]
+    fn real_sample_answers_both_questions() {
+        let t = "https://biblio.oui.technology/camelot/71285";
+        let html = include_str!("../tests/fixtures/camelot/02-titul.html");
+        assert_eq!(find_tab(t, html, "Články"), Tab::SamePage("#binding-articles".into()));
+        assert_eq!(find_tab(t, html, "Rubriky"), Tab::SamePage("#binding-sections".into()));
+        assert_eq!(find_tab(t, html, "Jiná vydání"), Tab::SamePage("#binding-issues".into()));
+        let others = other_issue_links(t, &element_html(html, "binding-issues").unwrap(), t);
+        assert!(others.len() >= 5, "{others:?}");
+        assert!(others.iter().all(|u| !u.contains("/camelot/71285")));
+        let verdict = title_verdict(t, t, 200, find_issue_link(t, html).as_deref(), &others);
+        assert!(verdict.contains("JEDNOHO VYDÁNÍ"), "{verdict}");
+        assert_eq!(find_issue_link(t, html), None);
+        let epubs: Vec<String> = epub_links(t, html).into_iter().map(|(_, u)| u).collect();
+        assert!(epubs.contains(&format!("{t}?action=download_full")) && epubs.contains(&format!("{t}?action=download_digest")));
     }
 
     #[test]
