@@ -312,25 +312,31 @@ pub fn detect_media(device_id: &str) -> windows::core::Result<MediaInfo> {
         let total = fmt.TotalSectorsOnMedia().unwrap_or(0).max(0) as u64;
         info.total_bytes = total * SECTOR;
 
-        // Volné místo zjistíme přes souborový systém (zohlední předchozí relace).
-        let fsi: IFileSystemImage = create(&MsftFileSystemImage)?;
-        fsi.ChooseImageDefaultsForMediaType(ptype)?;
-        if !info.is_blank
-            && let Ok(ms) = fmt.MultisessionInterfaces() {
-                let ms = SafeArray(ms);
-                if !ms.is_null() {
-                    let _ = fsi.SetMultisessionInterfaces(ms.0);
-                    if let Err(e) = fsi.ImportFileSystem() {
-                        crate::log::write(&format!("ImportFileSystem: {}", describe_error(&e)));
+        let media_free = fmt.FreeSectorsOnMedia().unwrap_or(0);
+        // Pro prázdný disk bereme skutečné volné sektory média přímo z mechaniky:
+        // ChooseImageDefaultsForMediaType(CD-R) vrací jen konzervativní limit 650 MB (336 073 sektorů)
+        // i pro běžné 700 MB CD-R (~359 844 sektorů). FSI potřebujeme jen pro neprázdný
+        // (multisession) disk, nebo jako zálohu, pokud mechanika nehlásí volné sektory.
+        let fsi_free = if !info.is_blank || media_free <= 0 {
+            let fsi: IFileSystemImage = create(&MsftFileSystemImage)?;
+            if fsi.ChooseImageDefaults(&rec).is_err() {
+                fsi.ChooseImageDefaultsForMediaType(ptype)?;
+            }
+            if !info.is_blank
+                && let Ok(ms) = fmt.MultisessionInterfaces() {
+                    let ms = SafeArray(ms);
+                    if !ms.is_null() {
+                        let _ = fsi.SetMultisessionInterfaces(ms.0);
+                        if let Err(e) = fsi.ImportFileSystem() {
+                            crate::log::write(&format!("ImportFileSystem: {}", describe_error(&e)));
+                        }
                     }
                 }
-            }
-        let free_blocks = fsi.FreeMediaBlocks().unwrap_or(0).max(0) as u64;
-        info.free_bytes = if free_blocks > 0 {
-            free_blocks * SECTOR
+            fsi.FreeMediaBlocks().unwrap_or(0)
         } else {
-            fmt.FreeSectorsOnMedia().unwrap_or(0).max(0) as u64 * SECTOR
+            0
         };
+        info.free_bytes = choose_free_sectors(info.is_blank, media_free, fsi_free) * SECTOR;
         if info.total_bytes == 0 {
             info.total_bytes = info.free_bytes;
         }
@@ -478,4 +484,48 @@ fn media_status_names(st: IMAPI_FORMAT2_DATA_MEDIA_STATE) -> Vec<&'static str> {
         .filter(|(f, _)| (st.0 & f.0) != 0)
         .map(|(_, n)| *n)
         .collect()
+}
+
+/// Vybere počet volných sektorů na médiu.
+///
+/// Pro prázdný disk má přednost skutečná kapacita hlášená mechanikou (`FreeSectorsOnMedia`),
+/// protože `ChooseImageDefaultsForMediaType(CD-R)` používá starý 650 MB limit (336 073 sektorů)
+/// i pro běžná 700 MB CD-R (~359 844 sektorů). Pro neprázdný (multisession) disk má přednost
+/// `fsi_free_blocks` po importu předchozích relací.
+pub(crate) fn choose_free_sectors(is_blank: bool, media_free_sectors: i32, fsi_free_blocks: i32) -> u64 {
+    let media = media_free_sectors.max(0) as u64;
+    let fsi = fsi_free_blocks.max(0) as u64;
+    if is_blank {
+        if media > 0 { media } else { fsi }
+    } else if fsi > 0 {
+        fsi
+    } else {
+        media
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_cdr_prefers_actual_media_sectors_over_650mb_default() {
+        // 80min / 700 MB CD-R hlásí ~359 844 sektorů, zatímco výchozí limit FSI je 336 073 (656 MiB).
+        let free = choose_free_sectors(true, 359_844, 336_073);
+        assert_eq!(free, 359_844);
+        assert!(free * SECTOR > 696_891_392);
+    }
+
+    #[test]
+    fn blank_falls_back_to_fsi_when_media_reports_zero_or_negative() {
+        assert_eq!(choose_free_sectors(true, 0, 336_073), 336_073);
+        assert_eq!(choose_free_sectors(true, -1, 336_073), 336_073);
+    }
+
+    #[test]
+    fn multisession_prefers_fsi_free_blocks_with_media_fallback() {
+        assert_eq!(choose_free_sectors(false, 359_844, 120_000), 120_000);
+        assert_eq!(choose_free_sectors(false, 200_000, 0), 200_000);
+        assert_eq!(choose_free_sectors(false, -1, -1), 0);
+    }
 }

@@ -539,14 +539,15 @@ impl BurnApp {
             if manual {
                 match &result {
                     Ok(m) => log::write(&format!(
-                        "[{letter}] Médium: {} | přítomno {} | prázdné {} | data {} ({}) | stav [{}] | volno {}",
+                        "[{letter}] Médium: {} | přítomno {} | prázdné {} | data {} ({}) | stav [{}] | volno {} / {}",
                         m.media_type,
                         m.present,
                         m.is_blank,
                         m.has_data,
                         m.volume_label,
                         m.status.join(", "),
-                        m.free_bytes
+                        m.free_bytes,
+                        m.total_bytes
                     )),
                     Err(e) => log::write(&format!("[{letter}] Detekce média selhala: {e}")),
                 }
@@ -2314,4 +2315,45 @@ fn step_index(steps: &[(Vec<Stage>, &'static str)], st: Stage) -> usize {
         return steps.len();
     }
     steps.iter().position(|(v, _)| v.contains(&st)).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drive_with_blank_cdr(free_sectors: u64) -> Drive {
+        let mut d = Drive::new(DeviceInfo {
+            id: "test".into(),
+            vendor: "TEST".into(),
+            product: "CDR".into(),
+            revision: "1".into(),
+            drive_letters: vec!["D:\\".into()],
+            supported_profiles: vec!["CD-R".into()],
+            can_write: true,
+        });
+        let bytes = free_sectors * imapi::SECTOR;
+        d.media = Some(MediaInfo {
+            present: true,
+            supported: true,
+            media_type: "CD-R".into(),
+            physical_type: 2,
+            is_blank: true,
+            total_bytes: bytes,
+            free_bytes: bytes,
+            ..Default::default()
+        });
+        d
+    }
+
+    #[test]
+    fn blockers_allow_665mb_book_on_700mb_cdr_and_block_on_650mb_cdr() {
+        let book_size = 696_891_392; // Poslední smrt roku (CD 1, 665 MB)
+        let cdr_700 = drive_with_blank_cdr(359_844);
+        assert!(cdr_700.blockers(book_size).is_empty());
+
+        let cdr_650 = drive_with_blank_cdr(336_073);
+        let blockers = cdr_650.blockers(book_size);
+        assert_eq!(blockers.len(), 1);
+        assert!(blockers[0].contains("Nevejde se na disk"), "{blockers:?}");
+    }
 }

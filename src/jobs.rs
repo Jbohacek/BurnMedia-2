@@ -618,6 +618,12 @@ fn build_image(
 // Úloha: vypálení datového disku
 // ---------------------------------------------------------------------------
 
+/// Pro prázdné médium vrátí počet bloků k nastavení do `IFileSystemImage::SetFreeMediaBlocks`,
+/// pokud mechanika hlásí kladný počet volných sektorů odlišný od výchozího limitu FSI.
+fn free_media_blocks_for_blank(media_free_sectors: i32, fsi_free_blocks: i32) -> Option<i32> {
+    (media_free_sectors > 0 && media_free_sectors != fsi_free_blocks).then_some(media_free_sectors)
+}
+
 fn burn_data(
     rep: &Arc<Reporter>,
     cancel: &Arc<AtomicBool>,
@@ -632,6 +638,18 @@ fn burn_data(
 
     let fsi: IFileSystemImage = create(&MsftFileSystemImage).ctx("Vytvoření souborového systému")?;
     unsafe { fsi.ChooseImageDefaults(&w.recorder).ctx("Výchozí nastavení obrazu")? };
+    if w.blank {
+        unsafe {
+            let media_free = w.format.FreeSectorsOnMedia().unwrap_or(0);
+            let fsi_free = fsi.FreeMediaBlocks().unwrap_or(0);
+            if let Some(blocks) = free_media_blocks_for_blank(media_free, fsi_free) {
+                fsi.SetFreeMediaBlocks(blocks).ctx("Nastavení volné kapacity obrazu")?;
+                log::write(&format!(
+                    "Kapacita obrazu upravena na skutečné volné sektory média: {blocks} (původně {fsi_free})"
+                ));
+            }
+        }
+    }
 
     let multisession = if !w.blank {
         let sa = SafeArray(unsafe { w.format.MultisessionInterfaces() }.ctx("Multisession rozhraní")?);
@@ -815,6 +833,32 @@ fn erase(rep: &Arc<Reporter>, cancel: &Arc<AtomicBool>, device_id: &str, full: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_free_blocks_overrides_650mb_default_with_actual_700mb_cdr() {
+        assert_eq!(free_media_blocks_for_blank(359_844, 336_073), Some(359_844));
+        assert_eq!(free_media_blocks_for_blank(333_000, 336_073), Some(333_000));
+        assert_eq!(free_media_blocks_for_blank(359_844, 359_844), None);
+        assert_eq!(free_media_blocks_for_blank(0, 336_073), None);
+        assert_eq!(free_media_blocks_for_blank(-1, 336_073), None);
+    }
+
+    #[test]
+    fn fsi_free_media_blocks_override_persists_through_fs_setup() {
+        let _com = imapi::ComApartment::mta().unwrap();
+        let fsi: IFileSystemImage = create(&MsftFileSystemImage).unwrap();
+        unsafe {
+            fsi.ChooseImageDefaultsForMediaType(IMAPI_MEDIA_TYPE_CDR).unwrap();
+            let default_blocks = fsi.FreeMediaBlocks().unwrap();
+            let cdr_80min_sectors = 359_844;
+            if let Some(blocks) = free_media_blocks_for_blank(cdr_80min_sectors, default_blocks) {
+                fsi.SetFreeMediaBlocks(blocks).unwrap();
+            }
+            fsi.SetFileSystemsToCreate(FsChoice::IsoJoliet.flags()).unwrap();
+            fsi.SetVolumeName(&BSTR::from("POSLEDNI_SMRT_RO")).unwrap();
+            assert_eq!(fsi.FreeMediaBlocks().unwrap(), cdr_80min_sectors);
+        }
+    }
 
     /// Sestaví ISO tak, jak se vypaluje CD audioknihy (obsah složky do kořene, ISO9660+Joliet).
     #[test]
