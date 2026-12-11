@@ -3,6 +3,9 @@
 Číslování: **HLAVNÍ.VEDLEJŠÍ.OPRAVA**. Nová funkce zvedá prostřední číslo,
 oprava chyby poslední. Každá verze má v aplikaci i datum sestavení (Nastavení → O aplikaci).
 
+## 2.3.1 – 11. 12. 2026
+- Oprava: prázdná 700 MB CD-R se dřív hlásila jen s výchozí kapacitou 656 MB (limit starých 650 MB CD), takže nešlo vypálit větší audioknihy (kolem 660–700 MB). Aplikace teď bere skutečné volné sektory vloženého disku jak pro kontrolu před vypálením, tak při sestavení obrazu.
+
 ## 2.3.0 – 6. 12. 2026
 - Nová záložka **Novinky** na obrazovce Hledat a stáhnout: nové audioknihy z RSS kanálu Biblio.
 - Aplikace si pamatuje, které novinky už jste viděli. Nové tituly mají štítek NOVÉ a jejich počet je vidět v menu.

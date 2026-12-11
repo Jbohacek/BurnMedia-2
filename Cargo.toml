@@ -1,6 +1,6 @@
 [package]
 name = "burnmedia"
-version = "2.3.0"
+version = "2.3.1"
 edition = "2024"
 description = "BurnMedia – audioknihy z Biblio na CD"
 build = "build.rs"
